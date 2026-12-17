@@ -40,12 +40,12 @@ def extract_speaker_references(
     target_duration_sec: float = 15.0,
 ) -> Dict[str, Path]:
     """
-    Extract clean reference audio WAVs (10-25s) per detected speaker from the
-    original Hindi audio track for cross-lingual voice cloning.
+    Extract clean reference audio WAVs (10-25s) per detected speaker using
+    streaming WAV slices (low RAM on 2-hour videos).
     """
     refs_dir.mkdir(parents=True, exist_ok=True)
-    sr, audio = _read_wav_mono_float(wav_path)
     ref_paths: Dict[str, Path] = {}
+    sr_out = 16000
 
     for spk_id in sorted(profiles.keys()):
         candidates = []
@@ -54,33 +54,27 @@ def extract_speaker_references(
                 dur = seg.end - seg.start
                 if dur < 1.2:
                     continue
-                s_i = max(0, int(seg.start * sr))
-                e_i = min(len(audio), int(seg.end * sr))
-                sl = audio[s_i:e_i]
+                sr_out, sl = _read_wav_slice(wav_path, seg.start, seg.end)
                 if sl.size == 0:
                     continue
                 rms = float(np.sqrt(np.mean(sl ** 2)))
                 if rms >= 0.01:
                     candidates.append((dur * min(rms, 0.2), dur, sl))
 
-        # Fallback: include shorter segments if no >=1.2s clips existed
         if not candidates:
             for idx, seg in enumerate(segments):
                 if idx < len(speaker_ids) and speaker_ids[idx] == spk_id:
-                    s_i = max(0, int(seg.start * sr))
-                    e_i = min(len(audio), int(seg.end * sr))
-                    sl = audio[s_i:e_i]
+                    sr_out, sl = _read_wav_slice(wav_path, seg.start, seg.end)
                     if sl.size > 0:
                         candidates.append((seg.end - seg.start, seg.end - seg.start, sl))
 
         if not candidates:
             continue
 
-        # Sort by quality score descending, pick up to target_duration_sec
         candidates.sort(key=lambda item: item[0], reverse=True)
         chosen: List[np.ndarray] = []
         accum_sec = 0.0
-        pause = np.zeros(int(sr * 0.12), dtype=np.float32)
+        pause = np.zeros(int(sr_out * 0.12), dtype=np.float32)
 
         for _, dur, sl in candidates:
             chosen.append(sl)
@@ -95,7 +89,7 @@ def extract_speaker_references(
         with wave.open(str(out_wav), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
-            wf.setframerate(sr)
+            wf.setframerate(sr_out)
             wf.writeframes(pcm.tobytes())
 
         ref_paths[spk_id] = out_wav
@@ -104,11 +98,16 @@ def extract_speaker_references(
     return ref_paths
 
 
-def _read_wav_mono_float(wav_path: Path) -> Tuple[int, np.ndarray]:
+def _read_wav_slice(wav_path: Path, start_sec: float, end_sec: float) -> Tuple[int, np.ndarray]:
+    """Stream only the requested [start_sec, end_sec] slice from WAV (safe for 2-hour audio)."""
     with wave.open(str(wav_path), "rb") as wf:
         sr = wf.getframerate()
         n_channels = wf.getnchannels()
-        raw = wf.readframes(wf.getnframes())
+        total_frames = wf.getnframes()
+        s_frame = max(0, min(total_frames, int(start_sec * sr)))
+        e_frame = max(s_frame, min(total_frames, int(end_sec * sr)))
+        wf.setpos(s_frame)
+        raw = wf.readframes(e_frame - s_frame)
     data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if n_channels > 1:
         data = data.reshape(-1, n_channels).mean(axis=1)
@@ -228,17 +227,15 @@ def _try_pyannote_diarization(wav_path: Path) -> Optional[List[Tuple[float, floa
 def detect_speakers(
     wav_path: Path,
     segments: List[TranscriptSegment],
-    default_voice: str = "en-IN-NeerjaNeural",
+    default_voice: str = "en-IN-PrabhatNeural",
     voice_overrides: Optional[Dict[str, str]] = None,
     enabled: bool = True,
     max_speakers: int = 4,
 ) -> Tuple[List[str], Dict[str, SpeakerProfile]]:
     """
     Identify speakers for each transcript segment and assign consistent English
-    TTS voices per speaker.
-
-    Uses pyannote.audio when available + HF_TOKEN is set; otherwise uses local
-    acoustic pitch/spectral clustering with hysteresis to avoid erratic switches.
+    TTS voices per speaker. Uses streaming WAV slices to support 2-hour videos
+    with minimal RAM.
     """
     if not segments:
         return [], {}
@@ -250,9 +247,6 @@ def detect_speakers(
         profile = SpeakerProfile(spk_id, "female" if "Neerja" in voice or "Jenny" in voice else "male", voice, 0.0, len(segments))
         return [spk_id] * len(segments), {spk_id: profile}
 
-    sr, audio = _read_wav_mono_float(wav_path)
-
-    # Optional pyannote turns
     pyannote_turns = _try_pyannote_diarization(wav_path)
     assigned_ids: List[str] = []
     seg_f0s: List[Optional[float]] = []
@@ -272,20 +266,17 @@ def detect_speakers(
                 label_map[best_spk] = f"speaker_{len(label_map)}"
             assigned_ids.append(label_map[best_spk])
 
-            s_idx = max(0, int(seg.start * sr))
-            e_idx = min(len(audio), int(seg.end * sr))
-            feats = _estimate_f0_and_features(audio[s_idx:e_idx], sr)
+            sr, seg_audio = _read_wav_slice(wav_path, seg.start, seg.end)
+            feats = _estimate_f0_and_features(seg_audio, sr)
             seg_f0s.append(feats[0] if feats else None)
     else:
-        # Local acoustic speaker clustering
-        clusters: List[Dict] = []  # [{"id": str, "centroid": np.ndarray, "f0s": [], "count": int}]
+        clusters: List[Dict] = []
         last_spk = "speaker_0"
 
         for seg in segments:
-            s_idx = max(0, int(seg.start * sr))
-            e_idx = min(len(audio), int(seg.end * sr))
             dur = seg.end - seg.start
-            feats = _estimate_f0_and_features(audio[s_idx:e_idx], sr)
+            sr, seg_audio = _read_wav_slice(wav_path, seg.start, seg.end)
+            feats = _estimate_f0_and_features(seg_audio, sr)
 
             if feats is None or (dur < 1.1 and clusters):
                 # Keep previous speaker on very short/uncertain segments

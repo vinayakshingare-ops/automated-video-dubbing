@@ -14,6 +14,9 @@ class LanguageConfig:
 
 
 ENGLISH_VOICE_PRESETS = {
+    "prabhat": "en-IN-PrabhatNeural",
+    "andrew_multi": "en-US-AndrewMultilingualNeural",
+    "guy": "en-US-GuyNeural",
     "neerja": "en-IN-NeerjaNeural",
     "jenny": "en-US-JennyNeural",
     "aria": "en-US-AriaNeural",
@@ -21,7 +24,7 @@ ENGLISH_VOICE_PRESETS = {
 }
 
 SUPPORTED_LANGUAGES: Dict[str, LanguageConfig] = {
-    "en": LanguageConfig("en", "English", "en-IN-NeerjaNeural", "en-US-JennyNeural", "en"),
+    "en": LanguageConfig("en", "English", "en-IN-PrabhatNeural", "en-IN-NeerjaNeural", "en"),
     "es": LanguageConfig("es", "Spanish", "es-ES-AlvaroNeural", "es-ES-ElviraNeural", "es"),
     "fr": LanguageConfig("fr", "French", "fr-FR-HenriNeural", "fr-FR-DeniseNeural", "fr"),
     "de": LanguageConfig("de", "German", "de-DE-ConradNeural", "de-DE-KatjaNeural", "de"),

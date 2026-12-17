@@ -13,10 +13,20 @@ const DEVICE_OPTIONS = [
   { id: "cpu", label: "CPU (int8)" },
 ];
 
+const VOICE_OPTIONS = [
+  { id: "en-IN-PrabhatNeural", label: "Prabhat (Indian English Male - Best for Hindi)" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual (US English Male)" },
+  { id: "en-US-GuyNeural", label: "Guy (US English Male)" },
+  { id: "en-IN-NeerjaNeural", label: "Neerja (Indian English Female)" },
+  { id: "en-US-JennyNeural", label: "Jenny (US English Female)" },
+  { id: "", label: "Auto (Target Language Default)" },
+];
+
 export default function JobForm({ languages, gpuAvailable = true, onSubmit, disabled }) {
   const [url, setUrl] = useState("");
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("small");
+  const [voice, setVoice] = useState("en-IN-PrabhatNeural");
   const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);
   const [useGtts, setUseGtts] = useState(false);
@@ -24,7 +34,7 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, device, preserveBgMusic, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, voice, device, preserveBgMusic, useGtts });
   };
 
   return (
@@ -75,7 +85,23 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
           </select>
         </div>
 
-        <div className="full-width">
+        <div>
+          <label htmlFor="narrator-voice">Narrator Voice</label>
+          <select
+            id="narrator-voice"
+            value={voice}
+            onChange={(e) => setVoice(e.target.value)}
+            disabled={disabled}
+          >
+            {VOICE_OPTIONS.map((v) => (
+              <option key={v.id || "auto"} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
           <label htmlFor="compute-device">Compute Device (GPU / CPU)</label>
           <select
             id="compute-device"

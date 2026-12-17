@@ -18,13 +18,24 @@ from omnivoice import OmniVoice
 
 app = FastAPI(title="OmniVoice Cloud GPU TTS Server")
 _device = "cuda:0" if torch.cuda.is_available() else "cpu"
-_model = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map=_device)
+_dtype = torch.float16 if _device.startswith("cuda") else torch.float32
+_model = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map=_device, dtype=_dtype)
+
+_VOICE_INSTRUCT_MAP = {
+    "en-US-AndrewMultilingualNeural": "male, young adult, moderate pitch, american accent",
+    "en-US-AndrewNeural": "male, young adult, moderate pitch, american accent",
+    "en-US-GuyNeural": "male, middle-aged, low pitch, american accent",
+    "en-IN-PrabhatNeural": "male, young adult, moderate pitch, indian accent",
+    "en-IN-NeerjaNeural": "female, young adult, moderate pitch, indian accent",
+    "en-US-JennyNeural": "female, young adult, moderate pitch, american accent",
+    "en-US-AriaNeural": "female, young adult, moderate pitch, american accent",
+}
 
 
 class SynthesizeRequest(BaseModel):
     text: str
     language: str = "en"
-    voice: str = "warm expressive male narrator"
+    voice: str = "male, young adult, moderate pitch, american accent"
     rate: str = "+0%"
 
 
@@ -35,14 +46,14 @@ def health():
 
 @app.post("/synthesize")
 def synthesize(req: SynthesizeRequest):
-    instruct = f"Natural, expressive, human-like {req.voice} speaking clearly."
-    audio_arr, sr = _model.generate_voice_design(
+    instruct = _VOICE_INSTRUCT_MAP.get(req.voice, req.voice)
+    audio = _model.generate(
         text=req.text,
-        language=req.language,
         instruct=instruct,
     )
+    wav = audio[0].squeeze(0).detach().cpu().numpy()
     buf = io.BytesIO()
-    sf.write(buf, audio_arr, sr, format="WAV")
+    sf.write(buf, wav, 24000, format="WAV")
     return Response(content=buf.getvalue(), media_type="audio/wav")
 
 

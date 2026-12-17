@@ -4,6 +4,7 @@ nvidia-cublas-cu12; sys_platform == "win32" or sys_platform == "linux"
 nvidia-cudnn-cu12; sys_platform == "win32" or sys_platform == "linux"
 edge-tts>=6.1.12
 gTTS>=2.5.3
+kokoro-onnx>=0.4.0
 deep-translator>=1.11.4
 moviepy>=1.0.3,<2.0.0
 imageio-ffmpeg>=0.5.1

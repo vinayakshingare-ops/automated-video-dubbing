@@ -3,8 +3,10 @@
 from abc import ABC, abstractmethod
 import asyncio
 from pathlib import Path
+import threading
 import time
 from typing import Dict, List, Optional, Type
+import urllib.request
 import edge_tts
 from gtts import gTTS
 from .config import LanguageConfig
@@ -91,12 +93,70 @@ class GTTSEngine(TTSEngine):
         )
 
 
+class KokoroTTSEngine(TTSEngine):
+    """Offline humanized neural TTS via thewh1teagle/kokoro-onnx (82M ONNX model)."""
+
+    name = "kokoro"
+    _lock = threading.Lock()
+    _instance = None
+
+    @classmethod
+    def _get_kokoro(cls):
+        with cls._lock:
+            if cls._instance is None:
+                from kokoro_onnx import Kokoro  # type: ignore
+
+                cache_dir = Path.home() / ".cache" / "kokoro-onnx"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                model_path = cache_dir / "kokoro-v1.0.onnx"
+                voices_path = cache_dir / "voices-v1.0.bin"
+
+                base_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+                if not model_path.exists():
+                    urllib.request.urlretrieve(f"{base_url}/kokoro-v1.0.onnx", str(model_path))
+                if not voices_path.exists():
+                    urllib.request.urlretrieve(f"{base_url}/voices-v1.0.bin", str(voices_path))
+
+                cls._instance = Kokoro(str(model_path), str(voices_path))
+            return cls._instance
+
+    @classmethod
+    def _synthesize_sync(cls, text: str, voice: str, out_path: Path, rate: str) -> None:
+        import soundfile as sf
+
+        kokoro_voice = voice if (voice.startswith(("af_", "am_", "bf_", "bm_"))) else "am_adam"
+        speed = 1.0
+        if rate.startswith("+") and rate.endswith("%"):
+            try:
+                speed = 1.0 + (float(rate[1:-1]) / 100.0)
+            except ValueError:
+                speed = 1.0
+
+        kokoro = cls._get_kokoro()
+        with cls._lock:
+            samples, sr = kokoro.create(text, voice=kokoro_voice, speed=speed, lang="en-us")
+        sf.write(str(out_path), samples, sr)
+
+    async def synthesize(
+        self,
+        text: str,
+        lang_config: LanguageConfig,
+        out_path: Path,
+        voice_override: Optional[str] = None,
+        rate: str = "+0%",
+        retries: int = 3,
+    ) -> None:
+        voice = voice_override or "am_adam"
+        await asyncio.to_thread(self._synthesize_sync, text, voice, out_path, rate)
+
+
 class TTSRegistry:
     """Registry allowing new TTS engines to be plugged in."""
 
     _engines: Dict[str, Type[TTSEngine]] = {
         EdgeTTSEngine.name: EdgeTTSEngine,
         GTTSEngine.name: GTTSEngine,
+        KokoroTTSEngine.name: KokoroTTSEngine,
     }
 
     @classmethod

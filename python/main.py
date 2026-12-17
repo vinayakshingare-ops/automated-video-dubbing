@@ -60,6 +60,22 @@ def parse_args() -> argparse.Namespace:
         help="Pluggable TTS engine to use (default: edge)",
     )
     parser.add_argument("--voice", type=str, default=None, help="Optional TTS voice override")
+    parser.add_argument(
+        "--no-multi-speaker",
+        action="store_true",
+        help="Disable multi-speaker detection and use a single voice",
+    )
+    parser.add_argument(
+        "--speaker-voices",
+        type=str,
+        default=None,
+        help="Manual speaker-to-voice map, e.g. 'speaker_0=en-IN-PrabhatNeural,speaker_1=en-IN-NeerjaNeural'",
+    )
+    parser.add_argument(
+        "--preserve-bg-music",
+        action="store_true",
+        help="Attenuate original speech and sidechain-duck background ambience under English dub",
+    )
     parser.add_argument("--gtts", action="store_true", help="Shorthand for --tts-engine gtts")
     parser.add_argument(
         "--whisper-translate",
@@ -135,6 +151,9 @@ def main() -> int:
         compute_type=args.compute_type,
         tts_engine=args.tts_engine,
         voice=args.voice,
+        multi_speaker=not args.no_multi_speaker,
+        speaker_voices=args.speaker_voices,
+        preserve_bg_music=args.preserve_bg_music,
         prefer_gtts=args.gtts,
         use_whisper_translate=args.whisper_translate,
         workers=args.workers,

@@ -1,4 +1,4 @@
-"""7-stage parallel orchestration pipeline with per-stage timing and validation."""
+"""7-stage parallel orchestration pipeline with multi-speaker detection & timing."""
 
 from dataclasses import dataclass
 import json
@@ -12,6 +12,7 @@ from typing import Callable, Optional
 from .config import LanguageConfig, resolve_language
 from .downloader import download_youtube_video
 from .mixer import build_aligned_audio_track, merge_audio_with_video
+from .speaker_detection import detect_speakers, parse_speaker_voice_overrides
 from .synthesizer import synthesize_segments
 from .transcriber import extract_audio_wav, transcribe_audio
 from .translator import translate_segments
@@ -28,6 +29,9 @@ class DubbingOptions:
     compute_type: str = "auto"
     tts_engine: str = "edge"
     voice: Optional[str] = None
+    multi_speaker: bool = True
+    speaker_voices: Optional[str] = None
+    preserve_bg_music: bool = False
     prefer_gtts: bool = False
     use_whisper_translate: bool = False
     workers: int = 4
@@ -49,7 +53,8 @@ def run_dubbing_pipeline(
     on_target_lang_prompt: Optional[Callable[[], str]] = None,
 ) -> Path:
     """
-    Execute the 7-stage dubbing workflow with per-stage timing and validation.
+    Execute the 7-stage dubbing workflow with speaker detection, pronunciation
+    correction, intelligent timestamp sync, and FFprobe validation.
     """
     def emit(step: str, percent: int, message: str) -> None:
         if options.json_events:
@@ -75,8 +80,7 @@ def run_dubbing_pipeline(
         emit("download", 25, f"[1/7] Downloaded '{title}' ({duration:.1f}s) in {time.perf_counter() - t0:.1f}s")
 
         # [2/7] Extracting audio & resolving target language
-        t0 = time.perf_counter()
-        emit("transcribe", 30, "[2/7] Extracting 16kHz mono WAV & resolving language...")
+        emit("transcribe", 28, "[2/7] Extracting 16kHz mono WAV & resolving target language...")
         wav_path = extract_audio_wav(video_path, work_dir / "source_audio.wav")
 
         target_lang_input = options.target_lang
@@ -84,8 +88,9 @@ def run_dubbing_pipeline(
             target_lang_input = on_target_lang_prompt()
         lang_config: LanguageConfig = resolve_language(target_lang_input)
 
-        # [3/7] Transcribing source speech (always separate from translation)
-        emit("transcribe", 36, f"[3/7] Transcribing speech (model={options.whisper_model}, source={options.source_lang})...")
+        # [3/7] Transcribing speech + Speaker Detection
+        t0 = time.perf_counter()
+        emit("transcribe", 34, f"[3/7] Transcribing speech (model={options.whisper_model}, source={options.source_lang})...")
         detected_lang, segments = transcribe_audio(
             wav_path,
             model_name=options.whisper_model,
@@ -95,16 +100,28 @@ def run_dubbing_pipeline(
             device=options.device,
             compute_type=options.compute_type,
             chunk_duration_sec=options.chunk_duration,
-            progress_cb=lambda msg: emit("transcribe", 44, msg),
+            progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
 
         if not segments:
             raise RuntimeError("No speech segments were detected in the video.")
 
+        voice_overrides = parse_speaker_voice_overrides(options.speaker_voices)
+        speaker_ids, speaker_profiles = detect_speakers(
+            wav_path=wav_path,
+            segments=segments,
+            default_voice=options.voice or lang_config.default_voice,
+            voice_overrides=voice_overrides,
+            enabled=options.multi_speaker,
+        )
+        spk_summary = ", ".join(
+            f"{p.speaker_id}({p.gender}/{p.median_f0_hz:.0f}Hz->{p.voice})"
+            for p in speaker_profiles.values()
+        )
         emit(
             "transcribe",
             50,
-            f"[3/7] Transcribed {len(segments)} segments (lang='{detected_lang}') in {time.perf_counter() - t0:.1f}s",
+            f"[3/7] Transcribed {len(segments)} segments (lang='{detected_lang}') | Speakers: {spk_summary} in {time.perf_counter() - t0:.1f}s",
         )
 
         # [4/7] Translating into target language
@@ -120,17 +137,18 @@ def run_dubbing_pipeline(
         )
         emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
 
-        # [5/7] Generating English voice
+        # [5/7] Generating speaker-matched English voice with pronunciation correction
         t0 = time.perf_counter()
         engine_name = "gtts" if options.prefer_gtts else options.tts_engine
-        consistent_voice = options.voice or lang_config.default_voice
-        emit("synthesize", 70, f"[5/7] Generating {lang_config.name} voice ({engine_name}, voice={consistent_voice})...")
+        emit("synthesize", 70, f"[5/7] Generating {lang_config.name} voice ({engine_name}, multi_speaker={options.multi_speaker})...")
         synthesized = synthesize_segments(
             segments=translated_segments,
             lang_config=lang_config,
             tts_dir=work_dir / "tts",
             engine_name=engine_name,
-            voice_override=consistent_voice,
+            voice_override=options.voice,
+            speaker_ids=speaker_ids,
+            speaker_profiles=speaker_profiles,
             prefer_gtts=options.prefer_gtts,
             concurrency=max(8, options.workers * 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),
@@ -144,7 +162,7 @@ def run_dubbing_pipeline(
 
         # [6/7] Synchronizing audio timeline
         t0 = time.perf_counter()
-        emit("mix", 88, "[6/7] Synchronizing audio segments on full-length timeline...")
+        emit("mix", 88, "[6/7] Synchronizing audio segments & checking for silent gaps...")
         aligned_audio_path = work_dir / "dubbed_track.mp3"
         build_aligned_audio_track(
             segments=synthesized,
@@ -161,11 +179,12 @@ def run_dubbing_pipeline(
         output_filename = f"{safe_title}_dubbed_{lang_config.code}.mp4"
         output_path = options.output_dir.resolve() / output_filename
 
-        emit("mix", 95, f"[7/7] Exporting final video (stripping original audio) -> {output_path}")
+        emit("mix", 95, f"[7/7] Exporting final video -> {output_path}")
         merge_audio_with_video(
             video_path=video_path,
             dubbed_audio_path=aligned_audio_path,
             output_video_path=output_path,
+            preserve_bg_music=options.preserve_bg_music,
             progress_cb=lambda msg: emit("mix", 98, msg),
         )
 

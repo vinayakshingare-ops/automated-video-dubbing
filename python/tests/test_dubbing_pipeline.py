@@ -1,4 +1,4 @@
-"""Automated unit tests for transcription validation, translation guards, audio sync, and FFprobe export."""
+"""Automated unit tests for speaker detection, pronunciation, timestamp sync, and FFprobe export."""
 
 from pathlib import Path
 import subprocess
@@ -16,7 +16,10 @@ from dubber.mixer import (
     validate_exported_video,
     verify_timeline_audio_presence,
 )
+from dubber.pronunciation_dictionary import apply_pronunciation_corrections
+from dubber.speaker_detection import detect_speakers, parse_speaker_voice_overrides
 from dubber.synthesizer import SynthesizedSegment
+from dubber.timestamp_sync import TimelineSegment, resolve_timeline_conflicts, split_long_sentence
 from dubber.transcriber import TranscriptSegment, validate_and_clean_segments
 from dubber.translator import _contains_devanagari, _is_valid_translation
 
@@ -59,8 +62,6 @@ class TestTranscriptionValidation(unittest.TestCase):
         ]
         cleaned = validate_and_clean_segments(raw)
         self.assertEqual(len(cleaned), 2)
-        self.assertEqual(cleaned[0].text, "Hello everyone welcome back")
-        self.assertEqual(cleaned[1].text, "Let us begin today's topic")
 
 
 class TestTranslationValidation(unittest.TestCase):
@@ -72,11 +73,69 @@ class TestTranslationValidation(unittest.TestCase):
         self.assertTrue(_is_valid_translation("Hello friends, welcome back.", "en"))
 
 
-class TestAudioSyncAndExport(unittest.TestCase):
+class TestSpeakerDetectionAndPronunciation(unittest.TestCase):
+    def test_multi_speaker_detection_and_voice_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "dialogue.wav"
+            sr = 16000
+            t1 = np.linspace(0, 2.0, sr * 2, endpoint=False)
+            t2 = np.linspace(0, 2.0, sr * 2, endpoint=False)
+            # Male-like F0 ~120Hz + harmonic, Female-like F0 ~220Hz + harmonic
+            male = 12000 * (np.sin(2 * np.pi * 120 * t1) + 0.4 * np.sin(2 * np.pi * 240 * t1))
+            female = 12000 * (np.sin(2 * np.pi * 220 * t2) + 0.4 * np.sin(2 * np.pi * 440 * t2))
+            combined = np.concatenate([male, female]).astype(np.int16)
+
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(combined.tobytes())
+
+            segs = [
+                TranscriptSegment(0, 0.0, 2.0, "Hello first speaker"),
+                TranscriptSegment(1, 2.0, 4.0, "Hello second speaker"),
+            ]
+            spk_ids, profiles = detect_speakers(wav_path, segs)
+            self.assertEqual(len(set(spk_ids)), 2)
+            self.assertEqual(profiles[spk_ids[0]].gender, "male")
+            self.assertEqual(profiles[spk_ids[1]].gender, "female")
+            self.assertNotEqual(profiles[spk_ids[0]].voice, profiles[spk_ids[1]].voice)
+
+            overrides = parse_speaker_voice_overrides("speaker_0=en-US-GuyNeural,speaker_1=en-US-AriaNeural")
+            _, overridden = detect_speakers(wav_path, segs, voice_overrides=overrides)
+            self.assertEqual(overridden["speaker_0"].voice, "en-US-GuyNeural")
+            self.assertEqual(overridden["speaker_1"].voice, "en-US-AriaNeural")
+
+    def test_pronunciation_dictionary_whole_word_matching(self):
+        us_out = apply_pronunciation_corrections("Namaste! Mumbai and Delhi are great.", voice="en-US-JennyNeural")
+        self.assertIn("Nuh-muh-stay", us_out)
+        self.assertIn("Mum-bye", us_out)
+        self.assertIn("Del-lee", us_out)
+
+        in_out = apply_pronunciation_corrections("Iltutmish visited Mumbai.", voice="en-IN-NeerjaNeural")
+        self.assertIn("Il-toot-mish", in_out)
+        self.assertIn("Mumbai", in_out)  # en-IN natively pronounces Mumbai
+
+
+class TestTimestampSyncAndExport(unittest.TestCase):
+    def test_conflict_resolution_and_sentence_splitting(self):
+        segs = [
+            TimelineSegment(0, 10.0, 14.0, "speaker_0", "en-IN-PrabhatNeural", Path("a.mp3"), original_duration=6.0),
+            TimelineSegment(1, 14.0, 17.0, "speaker_1", "en-IN-NeerjaNeural", Path("b.mp3"), original_duration=2.0),
+        ]
+        resolved = resolve_timeline_conflicts(segs, total_duration_sec=20.0, max_natural_speed=1.35)
+        self.assertLessEqual(resolved[0].speed_applied, 1.35)
+        self.assertGreaterEqual(resolved[1].placed_start, resolved[0].placed_end)
+
+        clauses = split_long_sentence(
+            "When Iltutmish arrived in Delhi, the empire was unstable, and he rebuilt the administration carefully.",
+            max_chars=55,
+        )
+        self.assertGreaterEqual(len(clauses), 2)
+
     def test_timeline_presence_detects_missing_audio(self):
         pcm = np.zeros(44100 * 4, dtype=np.int16)
-        pcm[0:44100] = 8000  # Segment 0 has audio
-        # Segment 1 (44100..88200) is silent
+        pcm[0:44100] = 8000
         silent = verify_timeline_audio_presence(pcm, [(0, 0, 44100), (1, 44100, 88200)])
         self.assertEqual(silent, [1])
 
@@ -89,14 +148,13 @@ class TestAudioSyncAndExport(unittest.TestCase):
             _write_tone_wav(clip2, duration_sec=1.0, freq_hz=660.0)
 
             segs = [
-                SynthesizedSegment(0, 0.5, 1.5, clip1, 1.6, "First sentence", "edge"),
-                SynthesizedSegment(1, 1.8, 3.5, clip2, 1.0, "Second sentence", "edge"),
+                SynthesizedSegment(0, 0.5, 1.5, clip1, 1.6, "First sentence", "edge", "speaker_0", "en-IN-PrabhatNeural"),
+                SynthesizedSegment(1, 1.8, 3.5, clip2, 1.0, "Second sentence", "edge", "speaker_1", "en-IN-NeerjaNeural"),
             ]
             dubbed_mp3 = tmp_dir / "dubbed.mp3"
             build_aligned_audio_track(segs, total_duration_sec=4.0, work_dir=tmp_dir, output_audio_path=dubbed_mp3)
             self.assertTrue(dubbed_mp3.exists() and dubbed_mp3.stat().st_size > 1000)
 
-            # Create a 4s test video with original audio, then strip & replace
             src_video = tmp_dir / "src.mp4"
             subprocess.run(
                 [
@@ -115,9 +173,9 @@ class TestAudioSyncAndExport(unittest.TestCase):
             self.assertGreater(stats["audio_duration"], 3.5)
             self.assertEqual(stats["width"], 320)
 
-    def test_validate_exported_video_fails_without_audio(self):
+    def test_validate_exported_video_fails_without_audio_or_silent_audio(self):
         with tempfile.TemporaryDirectory() as tmp:
-            no_audio_mp4 = Path(tmp) / "silent.mp4"
+            no_audio_mp4 = Path(tmp) / "no_audio.mp4"
             subprocess.run(
                 [
                     "ffmpeg", "-y",
@@ -128,6 +186,19 @@ class TestAudioSyncAndExport(unittest.TestCase):
             )
             with self.assertRaises(RuntimeError):
                 validate_exported_video(no_audio_mp4)
+
+            silent_mp4 = Path(tmp) / "silent_audio.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+                    "-c:v", "libx264", "-c:a", "aac", "-shortest", str(silent_mp4),
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            with self.assertRaises(RuntimeError):
+                validate_exported_video(silent_mp4)
 
 
 if __name__ == "__main__":

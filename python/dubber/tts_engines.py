@@ -341,7 +341,7 @@ class OmniVoiceTTSEngine(TTSEngine):
         pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
-        voice = voice_override or "male narrator"
+        voice = voice_override or "male, young adult, moderate pitch, american accent"
         last_err: Optional[Exception] = None
         for attempt in range(retries):
             try:

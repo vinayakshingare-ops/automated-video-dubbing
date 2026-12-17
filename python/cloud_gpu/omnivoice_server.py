@@ -33,7 +33,32 @@ _VOICE_INSTRUCT_MAP = {
     "en-IN-NeerjaNeural": "female, young adult, moderate pitch, indian accent",
     "en-US-JennyNeural": "female, young adult, moderate pitch, american accent",
     "en-US-AriaNeural": "female, young adult, moderate pitch, american accent",
+    "am_michael": "male, young adult, moderate pitch, american accent",
+    "am_adam": "male, middle-aged, low pitch, american accent",
+    "af_heart": "female, young adult, moderate pitch, american accent",
+    "af_bella": "female, young adult, moderate pitch, american accent",
 }
+
+_VALID_INSTRUCT_TOKENS = {
+    "male", "female", "child", "teenager", "young adult", "middle-aged", "elderly",
+    "very low pitch", "low pitch", "moderate pitch", "high pitch", "very high pitch",
+    "whisper", "american accent", "british accent", "australian accent",
+    "canadian accent", "indian accent", "chinese accent", "korean accent",
+    "japanese accent", "portuguese accent", "russian accent",
+}
+
+
+def _resolve_instruct(voice: str) -> str:
+    v = (voice or "").strip()
+    if v in _VOICE_INSTRUCT_MAP:
+        return _VOICE_INSTRUCT_MAP[v]
+    parts = [p.strip().lower() for p in v.split(",") if p.strip()]
+    if parts and all(p in _VALID_INSTRUCT_TOKENS for p in parts):
+        return ", ".join(parts)
+    low = v.lower()
+    if any(k in low for k in ("female", "neerja", "jenny", "aria", "af_", "bf_", "swara", "woman")):
+        return "female, young adult, moderate pitch, american accent"
+    return "male, young adult, moderate pitch, american accent"
 
 
 class SynthesizeRequest(BaseModel):
@@ -52,7 +77,7 @@ def health():
 def synthesize(req: SynthesizeRequest):
     global _req_count
     try:
-        instruct = _VOICE_INSTRUCT_MAP.get(req.voice, req.voice)
+        instruct = _resolve_instruct(req.voice)
         with _gpu_lock:
             with torch.inference_mode():
                 audio = _model.generate(

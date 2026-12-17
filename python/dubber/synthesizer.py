@@ -1,4 +1,4 @@
-"""Parallel speech synthesis using the pluggable TTSRegistry with fallback support."""
+"""Parallel speech synthesis enforcing a single consistent voice and per-segment logging."""
 
 import asyncio
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ class SynthesizedSegment:
     audio_path: Path
     duration: float
     text: str
+    engine_used: str
 
 
 def _has_speakable_text(text: str) -> bool:
@@ -37,7 +38,7 @@ async def _synthesize_all_async(
     tts_dir: Path,
     primary_engine: TTSEngine,
     fallback_engine: Optional[TTSEngine],
-    voice_override: Optional[str],
+    consistent_voice: str,
     concurrency: int,
     progress_cb: Optional[Callable[[str], None]],
 ) -> List[SynthesizedSegment]:
@@ -54,17 +55,18 @@ async def _synthesize_all_async(
             return
 
         out_path = tts_dir / f"seg_{seg.index:04d}.mp3"
+        engine_used = ""
 
         async with semaphore:
-            success = False
             try:
                 await primary_engine.synthesize(
                     text=text,
                     lang_config=lang_config,
                     out_path=out_path,
-                    voice_override=voice_override,
+                    voice_override=consistent_voice,
                 )
-                success = True
+                engine_used = f"{primary_engine.name} ({consistent_voice})"
+                print(f"[tts] Seg {seg.index:04d} -> {engine_used}", flush=True)
             except Exception as primary_err:
                 if fallback_engine is not None and fallback_engine.name != primary_engine.name:
                     try:
@@ -72,21 +74,25 @@ async def _synthesize_all_async(
                             text=text,
                             lang_config=lang_config,
                             out_path=out_path,
-                            voice_override=voice_override,
+                            voice_override=consistent_voice,
                         )
-                        success = True
+                        engine_used = f"fallback:{fallback_engine.name} (lang={lang_config.gtts_lang})"
+                        print(
+                            f"[tts] Seg {seg.index:04d} -> {engine_used} [primary {primary_engine.name} err: {primary_err}]",
+                            flush=True,
+                        )
                     except Exception as fb_err:
                         print(
-                            f"[warn] TTS failed for segment {seg.index} ({primary_engine.name}: {primary_err}; {fallback_engine.name}: {fb_err})",
+                            f"[warn] Seg {seg.index:04d} TTS failed ({primary_engine.name}: {primary_err}; {fallback_engine.name}: {fb_err})",
                             flush=True,
                         )
                 else:
                     print(
-                        f"[warn] TTS ({primary_engine.name}) failed for segment {seg.index}: {primary_err}",
+                        f"[warn] Seg {seg.index:04d} TTS ({primary_engine.name}) failed: {primary_err}",
                         flush=True,
                     )
 
-            if success and out_path.exists() and out_path.stat().st_size > 0:
+            if engine_used and out_path.exists() and out_path.stat().st_size > 0:
                 duration = await asyncio.to_thread(_measure_duration, out_path)
                 results[pos] = SynthesizedSegment(
                     index=seg.index,
@@ -95,11 +101,14 @@ async def _synthesize_all_async(
                     audio_path=out_path,
                     duration=duration,
                     text=text,
+                    engine_used=engine_used,
                 )
 
         completed += 1
         if progress_cb and (completed % 10 == 0 or completed == total):
-            progress_cb(f"Synthesized speech for {completed}/{total} segments ({primary_engine.name})")
+            progress_cb(
+                f"Synthesized {completed}/{total} segments (voice={consistent_voice})"
+            )
 
     await asyncio.gather(*(process_one(i, s) for i, s in enumerate(segments)))
     return [r for r in results if r is not None]
@@ -113,16 +122,18 @@ def synthesize_segments(
     fallback_engine_name: str = "gtts",
     voice_override: Optional[str] = None,
     prefer_gtts: bool = False,
-    concurrency: int = 6,
+    concurrency: int = 8,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[SynthesizedSegment]:
     """
-    Synthesize each translated segment in parallel using a pluggable TTS engine.
+    Synthesize all translated segments in parallel using a single consistent voice
+    (`voice_override` or `lang_config.default_voice`) and strict target-language fallback.
     """
     tts_dir.mkdir(parents=True, exist_ok=True)
     chosen_name = "gtts" if prefer_gtts else engine_name
     primary = TTSRegistry.get(chosen_name)
     fallback = TTSRegistry.get(fallback_engine_name) if fallback_engine_name else None
+    consistent_voice = voice_override or lang_config.default_voice
 
     return asyncio.run(
         _synthesize_all_async(
@@ -131,7 +142,7 @@ def synthesize_segments(
             tts_dir=tts_dir,
             primary_engine=primary,
             fallback_engine=fallback,
-            voice_override=voice_override,
+            consistent_voice=consistent_voice,
             concurrency=concurrency,
             progress_cb=progress_cb,
         )

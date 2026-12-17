@@ -1,4 +1,4 @@
-"""High-speed batched speech transcription powered by faster-whisper BatchedInferencePipeline."""
+"""High-speed batched speech transcription powered by faster-whisper with CUDA support."""
 
 from dataclasses import dataclass
 import os
@@ -63,6 +63,36 @@ def extract_audio_wav(video_path: Path, output_wav: Path) -> Path:
     return output_wav
 
 
+def _resolve_device_and_compute(
+    device: str = "auto",
+    compute_type: str = "auto",
+    model_name: str = "base",
+    batch_size: int = 16,
+) -> Tuple[str, str, int]:
+    """
+    Resolve optimal device, compute_type, and safe batch_size.
+    Uses NVIDIA CUDA (int8_float16) when available for GTX 1650+ GPUs.
+    """
+    has_cuda = False
+    try:
+        has_cuda = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        has_cuda = False
+
+    resolved_device = "cuda" if (device == "auto" and has_cuda) else ("cpu" if device == "auto" else device)
+
+    if compute_type == "auto":
+        resolved_compute = "int8_float16" if resolved_device == "cuda" else "int8"
+    else:
+        resolved_compute = compute_type
+
+    safe_batch = batch_size
+    if resolved_device == "cuda" and model_name in ("medium", "large-v3"):
+        safe_batch = min(batch_size, 8)
+
+    return resolved_device, resolved_compute, safe_batch
+
+
 def _coalesce_segments(
     raw_segments: List[TranscriptSegment],
     max_gap_sec: float = 0.6,
@@ -70,8 +100,8 @@ def _coalesce_segments(
     max_chars: int = 180,
 ) -> List[TranscriptSegment]:
     """
-    Merge tiny adjacent Whisper fragments into natural sentence-sized segments.
-    This reduces TTS/translation calls by ~2.5-3x and produces more natural speech.
+    Merge tiny adjacent fragments into natural sentence-sized segments while
+    preserving exact start/end boundaries without dropping or duplicating segments.
     """
     if not raw_segments:
         return []
@@ -96,14 +126,14 @@ def _coalesce_segments(
             and combined_dur <= max_duration_sec
             and combined_len <= max_chars
         ):
-            cur.end = nxt.end
+            cur.end = max(cur.end, nxt.end)
             cur.text = f"{cur.text} {nxt.text}".strip()
         else:
             merged.append(cur)
             cur = TranscriptSegment(
                 index=len(merged),
-                start=nxt.start,
-                end=nxt.end,
+                start=max(nxt.start, cur.end),
+                end=max(nxt.end, nxt.start),
                 text=nxt.text,
             )
 
@@ -113,40 +143,10 @@ def _coalesce_segments(
     return merged
 
 
-def _resolve_device_and_compute(
-    device: str = "auto",
-    compute_type: str = "auto",
-    model_name: str = "base",
-    batch_size: int = 16,
-) -> Tuple[str, str, int]:
-    """
-    Resolve optimal device, compute_type, and safe batch_size.
-    Uses NVIDIA CUDA (int8_float16) when available for maximum speed on 4GB+ GPUs.
-    """
-    has_cuda = False
-    try:
-        has_cuda = ctranslate2.get_cuda_device_count() > 0
-    except Exception:
-        has_cuda = False
-
-    resolved_device = "cuda" if (device == "auto" and has_cuda) else ("cpu" if device == "auto" else device)
-
-    if compute_type == "auto":
-        resolved_compute = "int8_float16" if resolved_device == "cuda" else "int8"
-    else:
-        resolved_compute = compute_type
-
-    # Keep batch size VRAM-safe for 4GB GPUs (e.g., GTX 1650) on larger models
-    safe_batch = batch_size
-    if resolved_device == "cuda" and model_name in ("medium", "large-v3"):
-        safe_batch = min(batch_size, 8)
-
-    return resolved_device, resolved_compute, safe_batch
-
-
 def transcribe_audio(
     audio_path: Path,
     model_name: str = "base",
+    source_language: Optional[str] = "hi",
     task: str = "transcribe",
     batch_size: int = 16,
     device: str = "auto",
@@ -154,8 +154,10 @@ def transcribe_audio(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, List[TranscriptSegment]]:
     """
-    Transcribe audio using faster-whisper's BatchedInferencePipeline.
-    Automatically uses NVIDIA CUDA GPU when available, with CPU int8 fallback.
+    Transcribe full audio track consistently using faster-whisper BatchedInferencePipeline.
+
+    Sets `language` explicitly (default 'hi') or detects once across the entire track
+    when `source_language` is None/'auto', avoiding per-chunk language drift.
     """
     cpu_threads = max(1, (os.cpu_count() or 4))
     resolved_device, resolved_compute, safe_batch = _resolve_device_and_compute(
@@ -165,46 +167,42 @@ def transcribe_audio(
         batch_size=batch_size,
     )
 
+    lang_arg = None if (not source_language or source_language.lower() == "auto") else source_language.lower()
+
     if progress_cb:
         progress_cb(
-            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute})..."
+            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute}, source_lang={lang_arg or 'auto'})..."
         )
 
-    try:
+    def _run_transcribe(dev: str, comp: str, bsize: int):
         model = WhisperModel(
             model_name,
-            device=resolved_device,
-            compute_type=resolved_compute,
+            device=dev,
+            compute_type=comp,
             cpu_threads=cpu_threads,
         )
         batched_model = BatchedInferencePipeline(model=model)
-        if progress_cb:
-            progress_cb(f"Running GPU/CPU batched VAD transcription (batch_size={safe_batch})...")
         segments_iter, info = batched_model.transcribe(
             str(audio_path),
+            language=lang_arg,
             task=task,
-            batch_size=safe_batch,
+            batch_size=bsize,
             beam_size=1,
             vad_filter=True,
         )
-        raw_segments_data = list(segments_iter)
+        return list(segments_iter), info
+
+    try:
+        raw_segments_data, info = _run_transcribe(resolved_device, resolved_compute, safe_batch)
     except Exception as exc:
         if resolved_device == "cuda":
             if progress_cb:
                 progress_cb(f"CUDA fallback to CPU int8 ({exc})")
-            model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
-            batched_model = BatchedInferencePipeline(model=model)
-            segments_iter, info = batched_model.transcribe(
-                str(audio_path),
-                task=task,
-                batch_size=batch_size,
-                beam_size=1,
-                vad_filter=True,
-            )
-            raw_segments_data = list(segments_iter)
+            raw_segments_data, info = _run_transcribe("cpu", "int8", batch_size)
         else:
             raise
 
+    detected_lang = lang_arg or (info.language or "unknown")
     raw_segments: List[TranscriptSegment] = []
     for idx, seg in enumerate(raw_segments_data):
         text = (seg.text or "").strip()
@@ -222,7 +220,7 @@ def transcribe_audio(
     coalesced = _coalesce_segments(raw_segments)
     if progress_cb:
         progress_cb(
-            f"Coalesced {len(raw_segments)} raw fragments into {len(coalesced)} natural segments"
+            f"Source language: '{detected_lang}' | Preserved {len(raw_segments)} -> {len(coalesced)} timestamped segments"
         )
 
-    return (info.language or "unknown"), coalesced
+    return detected_lang, coalesced

@@ -1,12 +1,48 @@
-"""Batched and parallel segment translation into any user-specified target language."""
+"""Strict batched & parallel segment translation with Devanagari/empty validation."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+import re
+import threading
+import time
 from typing import Callable, List, Optional
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 from .transcriber import TranscriptSegment
 
 _BATCH_DELIMITER = "\n[[[SEG_SPLIT]]]\n"
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_RATE_LOCK = threading.Lock()
+_LAST_REQ_TIME = 0.0
+
+_MYMEMORY_LANG_MAP = {
+    "hi": "hi-IN",
+    "en": "en-US",
+    "es": "es-ES",
+    "fr": "fr-FR",
+    "de": "de-DE",
+    "ja": "ja-JP",
+    "ko": "ko-KR",
+    "pt": "pt-BR",
+    "it": "it-IT",
+    "zh-cn": "zh-CN",
+    "ar": "ar-SA",
+    "ru": "ru-RU",
+}
+
+
+def _to_mymemory_code(code: str) -> str:
+    return _MYMEMORY_LANG_MAP.get(code.lower(), code)
+
+
+def _throttle(min_interval_sec: float = 0.35) -> None:
+    """Ensure translation requests stay safely under Google's 5 req/sec limit."""
+    global _LAST_REQ_TIME
+    with _RATE_LOCK:
+        now = time.monotonic()
+        wait = min_interval_sec - (now - _LAST_REQ_TIME)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_REQ_TIME = time.monotonic()
 
 
 @dataclass
@@ -18,10 +54,23 @@ class TranslatedSegment:
     translated_text: str
 
 
+def _contains_devanagari(text: str) -> bool:
+    return bool(_DEVANAGARI_RE.search(text or ""))
+
+
+def _is_valid_translation(translated: str, target_lang: str) -> bool:
+    cleaned = (translated or "").strip()
+    if not cleaned:
+        return False
+    if target_lang.lower() != "hi" and _contains_devanagari(cleaned):
+        return False
+    return True
+
+
 def _create_batches(
     segments: List[TranscriptSegment],
-    max_batch_size: int = 20,
-    max_chars: int = 3200,
+    max_batch_size: int = 16,
+    max_chars: int = 3000,
 ) -> List[List[TranscriptSegment]]:
     """Group segments into size- and character-bounded batches."""
     batches: List[List[TranscriptSegment]] = []
@@ -42,55 +91,93 @@ def _create_batches(
     return batches
 
 
-def _translate_single(text: str, target_lang: str) -> str:
-    try:
-        translator = GoogleTranslator(source="auto", target=target_lang)
-        return (translator.translate(text) or text).strip()
-    except Exception:
-        return text
+def _translate_single_strict(
+    text: str,
+    source_lang: str,
+    target_lang: str,
+    retries: int = 3,
+) -> str:
+    """
+    Strictly translate a single segment with retries.
+    Tries explicit `source_lang` first (e.g., 'hi'), then 'auto' if needed.
+    Raises RuntimeError if all attempts produce empty or Devanagari output.
+    """
+    src_candidates = [source_lang] if source_lang and source_lang != "auto" else ["hi", "auto"]
+    if "auto" not in src_candidates:
+        src_candidates.append("auto")
+
+    last_err: Optional[Exception] = None
+    for attempt in range(retries):
+        src = src_candidates[min(attempt, len(src_candidates) - 1)]
+        try:
+            _throttle()
+            translator = GoogleTranslator(source=src, target=target_lang)
+            out = (translator.translate(text) or "").strip()
+            if _is_valid_translation(out, target_lang):
+                return out
+        except Exception as exc:
+            last_err = exc
+            # Fallback to MyMemoryTranslator if Google rate-limits
+            if src != "auto":
+                try:
+                    _throttle()
+                    mm = MyMemoryTranslator(
+                        source=_to_mymemory_code(src),
+                        target=_to_mymemory_code(target_lang),
+                    )
+                    out = (mm.translate(text) or "").strip()
+                    if _is_valid_translation(out, target_lang):
+                        return out
+                except Exception:
+                    pass
+        time.sleep(1.0 * (2 ** attempt))
+
+    raise RuntimeError(
+        f"Strict translation failed for segment '{text[:60]}' -> '{target_lang}': {last_err or 'returned empty or untranslated Devanagari'}"
+    )
 
 
-def _translate_batch(batch: List[TranscriptSegment], target_lang: str) -> List[TranslatedSegment]:
-    """Translate a batch in one API call, falling back to per-item translation if delimiter splits."""
-    if len(batch) == 1:
-        seg = batch[0]
-        return [
-            TranslatedSegment(
-                index=seg.index,
-                start=seg.start,
-                end=seg.end,
-                original_text=seg.text,
-                translated_text=_translate_single(seg.text, target_lang),
-            )
-        ]
+def _translate_batch(
+    batch: List[TranscriptSegment],
+    source_lang: str,
+    target_lang: str,
+    retries: int = 2,
+) -> List[TranslatedSegment]:
+    """Translate a batch in one call with strict validation and per-item fallback."""
+    if len(batch) > 1:
+        joined = _BATCH_DELIMITER.join(seg.text for seg in batch)
+        src = source_lang if (source_lang and source_lang != "auto") else "hi"
+        for attempt in range(retries):
+            try:
+                _throttle()
+                translator = GoogleTranslator(source=src, target=target_lang)
+                translated_joined = translator.translate(joined) or ""
+                parts = [p.strip() for p in translated_joined.split("[[[SEG_SPLIT]]]")]
+                if len(parts) == len(batch) and all(
+                    _is_valid_translation(p, target_lang) for p in parts
+                ):
+                    return [
+                        TranslatedSegment(
+                            index=seg.index,
+                            start=seg.start,
+                            end=seg.end,
+                            original_text=seg.text,
+                            translated_text=parts[i],
+                        )
+                        for i, seg in enumerate(batch)
+                    ]
+            except Exception:
+                pass
+            time.sleep(0.4 * (2 ** attempt))
 
-    joined = _BATCH_DELIMITER.join(seg.text for seg in batch)
-    try:
-        translator = GoogleTranslator(source="auto", target=target_lang)
-        translated_joined = translator.translate(joined) or ""
-        parts = [p.strip() for p in translated_joined.split("[[[SEG_SPLIT]]]")]
-        if len(parts) == len(batch):
-            return [
-                TranslatedSegment(
-                    index=seg.index,
-                    start=seg.start,
-                    end=seg.end,
-                    original_text=seg.text,
-                    translated_text=parts[i] or seg.text,
-                )
-                for i, seg in enumerate(batch)
-            ]
-    except Exception:
-        pass
-
-    # Fallback: translate items in this small batch individually
+    # Strict per-segment translation fallback (never returns raw Hindi)
     return [
         TranslatedSegment(
             index=seg.index,
             start=seg.start,
             end=seg.end,
             original_text=seg.text,
-            translated_text=_translate_single(seg.text, target_lang),
+            translated_text=_translate_single_strict(seg.text, source_lang, target_lang),
         )
         for seg in batch
     ]
@@ -99,43 +186,44 @@ def _translate_batch(batch: List[TranscriptSegment], target_lang: str) -> List[T
 def translate_segments(
     segments: List[TranscriptSegment],
     source_lang: str,
-    target_lang: str,
+    target_lang: str = "en",
     max_workers: int = 4,
-    batch_size: int = 20,
+    batch_size: int = 16,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[TranslatedSegment]:
     """
-    Translate timestamped segments into `target_lang` using batched parallel workers.
+    Strictly translate every transcribed segment into `target_lang` using batched
+    parallel workers. Never skips or passes through untranslated Hindi text.
     """
-    normalized_src = (source_lang or "auto").lower()
-    normalized_tgt = target_lang.lower()
-
-    if normalized_src == normalized_tgt:
-        return [
-            TranslatedSegment(
-                index=s.index,
-                start=s.start,
-                end=s.end,
-                original_text=s.text,
-                translated_text=s.text,
-            )
-            for s in segments
-        ]
+    normalized_src = (source_lang or "hi").lower()
+    normalized_tgt = (target_lang or "en").lower()
 
     batches = _create_batches(segments, max_batch_size=batch_size)
     total_batches = len(batches)
     results_by_index: dict[int, TranslatedSegment] = {}
     completed_batches = 0
 
-    with ThreadPoolExecutor(max_workers=min(max_workers, max(1, total_batches))) as pool:
-        futures = {pool.submit(_translate_batch, b, normalized_tgt): b for b in batches}
-        for fut in as_completed(futures):
-            for item in fut.result():
+    with ThreadPoolExecutor(max_workers=min(2, max_workers, max(1, total_batches))) as pool:
+        future_map = {
+            pool.submit(_translate_batch, b, normalized_src, normalized_tgt): b
+            for b in batches
+        }
+        for fut in as_completed(future_map):
+            batch_out = fut.result()
+            for item in batch_out:
+                if not _is_valid_translation(item.translated_text, normalized_tgt):
+                    raise RuntimeError(
+                        f"Validation failed for segment {item.index}: '{item.translated_text}'"
+                    )
                 results_by_index[item.index] = item
+
             completed_batches += 1
-            if progress_cb:
+            if progress_cb and batch_out:
+                sample = batch_out[0]
+                src_preview = sample.original_text[:45].replace("\n", " ")
+                tgt_preview = sample.translated_text[:45].replace("\n", " ")
                 progress_cb(
-                    f"Translated batch {completed_batches}/{total_batches} ({len(results_by_index)}/{len(segments)} segments)"
+                    f"Batch {completed_batches}/{total_batches} ({len(results_by_index)}/{len(segments)} segs) | Preview: \"{src_preview}\" -> \"{tgt_preview}\""
                 )
 
     return [results_by_index[s.index] for s in segments]

@@ -20,6 +20,7 @@ from .translator import TranslatedSegment, translate_segments
 class DubbingOptions:
     url: str
     target_lang: str = "en"
+    source_lang: str = "hi"
     output_dir: Path = Path("output")
     whisper_model: str = "base"
     device: str = "auto"
@@ -30,8 +31,7 @@ class DubbingOptions:
     use_whisper_translate: bool = False
     workers: int = 4
     whisper_batch_size: int = 16
-    batch_size: int = 20
-    bg_volume: float = 0.12
+    batch_size: int = 16
     keep_temp: bool = False
     json_events: bool = False
 
@@ -81,6 +81,7 @@ def run_dubbing_pipeline(
         detected_lang, segments = transcribe_audio(
             wav_path,
             model_name=options.whisper_model,
+            source_language=options.source_lang,
             task=whisper_task,
             batch_size=options.whisper_batch_size,
             device=options.device,
@@ -137,7 +138,12 @@ def run_dubbing_pipeline(
             concurrency=max(8, options.workers * 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
-        emit("synthesize", 85, f"Synthesized {len(synthesized)} audio clips.")
+        fallback_count = sum(1 for s in synthesized if s.engine_used.startswith("fallback:"))
+        emit(
+            "synthesize",
+            85,
+            f"Synthesized {len(synthesized)}/{len(translated_segments)} audio clips (fallbacks: {fallback_count}).",
+        )
 
         emit("mix", 88, "Time-aligning dubbed clips in parallel (ffmpeg atempo)...")
         aligned_audio_path = work_dir / "dubbed_track.mp3"
@@ -153,12 +159,12 @@ def run_dubbing_pipeline(
         output_filename = f"{safe_title}_dubbed_{lang_config.code}.mp4"
         output_path = options.output_dir.resolve() / output_filename
 
-        emit("mix", 94, f"Muxing dubbed audio with original video (stream copy) -> {output_path}")
+        emit("mix", 94, f"Stripping original audio and muxing dubbed track -> {output_path}")
         merge_audio_with_video(
             video_path=video_path,
             dubbed_audio_path=aligned_audio_path,
             output_video_path=output_path,
-            bg_volume=options.bg_volume,
+            progress_cb=lambda msg: emit("mix", 97, msg),
         )
 
         emit("done", 100, f"Dubbed video saved successfully: {output_path}")

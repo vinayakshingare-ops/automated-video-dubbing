@@ -1,9 +1,9 @@
-"""O(N) NumPy PCM audio mixing and fast FFmpeg stream-copy video muxing."""
+"""Zero-overlap NumPy PCM audio assembly and strict audio-stripped video muxing."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import subprocess
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 import wave
 import numpy as np
 from pydub import AudioSegment
@@ -13,9 +13,17 @@ _TARGET_SAMPLE_RATE = 44100
 
 
 def _build_atempo_chain(speed: float) -> str:
-    """Build a valid ffmpeg atempo filter chain clamped for natural speech."""
-    clamped = max(0.75, min(1.5, speed))
-    return f"atempo={clamped:.4f}"
+    """
+    Build a valid ffmpeg atempo filter chain for any speed ratio.
+    Chains multiple atempo filters if ratio > 2.0 (ffmpeg limit per stage).
+    """
+    ratio = max(0.75, min(3.0, speed))
+    filters: List[str] = []
+    while ratio > 2.0:
+        filters.append("atempo=2.0")
+        ratio /= 2.0
+    filters.append(f"atempo={ratio:.4f}")
+    return ",".join(filters)
 
 
 def _time_stretch_clip(
@@ -24,12 +32,12 @@ def _time_stretch_clip(
     target_duration: float,
     actual_duration: float,
 ) -> Path:
-    """Speed up or slow down a TTS clip slightly so it fits its original timestamp slot."""
+    """Speed up a TTS clip so it fits strictly inside its available timestamp slot."""
     if actual_duration <= 0.05 or target_duration <= 0.05:
         return input_path
 
     ratio = actual_duration / target_duration
-    if 0.92 <= ratio <= 1.08:
+    if ratio <= 1.03:
         return input_path
 
     filter_str = _build_atempo_chain(ratio)
@@ -66,15 +74,15 @@ def build_aligned_audio_track(
     max_workers: int = 6,
 ) -> Path:
     """
-    Time-stretch segments in parallel with ffmpeg atempo, then place all clips into
-    a pre-allocated NumPy PCM buffer in O(N) time (< 1s for hundreds of clips).
+    Time-stretch segments in parallel and place each clip at its exact timestamp
+    with zero overlap (hard-capped to `next_start`, padding any remaining gap with silence).
     """
     stretched_dir = work_dir / "stretched"
     stretched_dir.mkdir(parents=True, exist_ok=True)
 
-    def _prepare_clip(idx: int, seg: SynthesizedSegment) -> Tuple[int, int, np.ndarray]:
-        next_start = segments[idx + 1].start if idx + 1 < len(segments) else total_duration_sec
-        available_window = max(seg.end - seg.start, next_start - seg.start, 0.25)
+    def _prepare_clip(idx: int, seg: SynthesizedSegment) -> Tuple[int, int, int, np.ndarray]:
+        next_start = segments[idx + 1].start if idx + 1 < len(segments) else max(total_duration_sec, seg.end)
+        available_window = max(0.25, next_start - seg.start)
 
         clip_path = seg.audio_path
         if seg.duration > available_window:
@@ -88,9 +96,12 @@ def build_aligned_audio_track(
 
         samples = _decode_to_mono_int16(clip_path)
         start_sample = max(0, int(seg.start * _TARGET_SAMPLE_RATE))
-        return idx, start_sample, samples
+        max_samples = max(1, int(available_window * _TARGET_SAMPLE_RATE))
+        # Trim any tiny rounding tail so it never overlaps the next segment
+        trimmed = samples[:max_samples]
+        return idx, start_sample, start_sample + len(trimmed), trimmed
 
-    prepared: List[Tuple[int, int, np.ndarray]] = []
+    prepared: List[Tuple[int, int, int, np.ndarray]] = []
     if segments:
         with ThreadPoolExecutor(max_workers=min(max_workers, len(segments))) as pool:
             futures = [pool.submit(_prepare_clip, i, s) for i, s in enumerate(segments)]
@@ -99,23 +110,21 @@ def build_aligned_audio_track(
 
     max_end_sample = max(
         [int(total_duration_sec * _TARGET_SAMPLE_RATE)]
-        + [start + len(arr) for _, start, arr in prepared]
+        + [end_sample for _, _, end_sample, _ in prepared]
         + [_TARGET_SAMPLE_RATE]
     )
 
-    master_pcm = np.zeros(max_end_sample, dtype=np.int32)
-    for _, start_sample, arr in prepared:
-        end_sample = start_sample + len(arr)
-        master_pcm[start_sample:end_sample] += arr.astype(np.int32)
-
-    clipped_pcm = np.clip(master_pcm, -32768, 32767).astype(np.int16)
+    # Pre-allocated silence buffer; direct slice assignment guarantees zero overlap
+    master_pcm = np.zeros(max_end_sample, dtype=np.int16)
+    for _, start_sample, end_sample, arr in prepared:
+        master_pcm[start_sample:end_sample] = arr
 
     raw_wav = work_dir / "master_dubbed.wav"
     with wave.open(str(raw_wav), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(_TARGET_SAMPLE_RATE)
-        wf.writeframes(clipped_pcm.tobytes())
+        wf.writeframes(master_pcm.tobytes())
 
     cmd = [
         "ffmpeg",
@@ -136,70 +145,40 @@ def merge_audio_with_video(
     video_path: Path,
     dubbed_audio_path: Path,
     output_video_path: Path,
-    bg_volume: float = 0.12,
+    progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Path:
     """
-    Mux the dubbed audio track into the original video without re-encoding visuals.
-    When `bg_volume > 0`, mixes a subtle bed of the original audio underneath the
-    dubbed voice so music and ambient energy are preserved.
+    Completely strip the original audio track from `video_path` (-map 0:v:0 -map 1:a:0)
+    and mux ONLY the newly synthesized dubbed audio track without re-encoding visuals.
     """
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if bg_volume > 0.0:
-        filter_complex = (
-            f"[0:a]volume={bg_volume:.2f}[bg];"
-            "[1:a]volume=1.0[fg];"
-            "[bg][fg]amix=inputs=2:duration=first:dropout_transition=2[aout]"
-        )
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_path),
-            "-i",
-            str(dubbed_audio_path),
-            "-filter_complex",
-            filter_complex,
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            str(output_video_path),
-        ]
-        try:
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if output_video_path.exists() and output_video_path.stat().st_size > 0:
-                return output_video_path
-        except Exception:
-            pass
+    if progress_cb:
+        progress_cb("Stripping original audio track (-map 0:v:0) and muxing dubbed audio only...")
 
-    # Pure dubbed audio replacement (no original audio stream or amix fallback)
-    fast_cmd = [
+    cmd = [
         "ffmpeg",
         "-y",
         "-i",
         str(video_path),
         "-i",
         str(dubbed_audio_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
         "-c:v",
         "copy",
         "-c:a",
         "aac",
         "-b:a",
         "192k",
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0",
         "-shortest",
         str(output_video_path),
     ]
-    subprocess.run(fast_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if progress_cb:
+        progress_cb("Confirmed: original audio stripped; final video contains dubbed audio track only.")
+
     return output_video_path

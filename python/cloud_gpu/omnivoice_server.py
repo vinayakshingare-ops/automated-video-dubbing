@@ -9,6 +9,7 @@ Quickstart on Google Colab / Cloud GPU (8GB+ VRAM):
 
 import io
 import os
+import threading
 import traceback
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
@@ -21,6 +22,8 @@ app = FastAPI(title="OmniVoice Cloud GPU TTS Server")
 _device = "cuda:0" if torch.cuda.is_available() else "cpu"
 _dtype = torch.float16 if _device.startswith("cuda") else torch.float32
 _model = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map=_device, dtype=_dtype)
+_gpu_lock = threading.Lock()
+_req_count = 0
 
 _VOICE_INSTRUCT_MAP = {
     "en-US-AndrewMultilingualNeural": "male, young adult, moderate pitch, american accent",
@@ -47,12 +50,18 @@ def health():
 
 @app.post("/synthesize")
 def synthesize(req: SynthesizeRequest):
+    global _req_count
     try:
         instruct = _VOICE_INSTRUCT_MAP.get(req.voice, req.voice)
-        audio = _model.generate(
-            text=req.text,
-            instruct=instruct,
-        )
+        with _gpu_lock:
+            with torch.inference_mode():
+                audio = _model.generate(
+                    text=req.text,
+                    instruct=instruct,
+                )
+            _req_count += 1
+            if _device.startswith("cuda") and _req_count % 40 == 0:
+                torch.cuda.empty_cache()
         first = audio[0] if isinstance(audio, (list, tuple)) else audio
         if hasattr(first, "detach"):
             wav = first.squeeze(0).detach().cpu().float().numpy()
@@ -62,6 +71,8 @@ def synthesize(req: SynthesizeRequest):
         sf.write(buf, wav, 24000, format="WAV")
         return Response(content=buf.getvalue(), media_type="audio/wav")
     except Exception as exc:
+        if _device.startswith("cuda"):
+            torch.cuda.empty_cache()
         return JSONResponse(
             status_code=500,
             content={"error": str(exc), "traceback": traceback.format_exc()},

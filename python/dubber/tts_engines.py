@@ -196,16 +196,15 @@ class OmniVoiceTTSEngine(TTSEngine):
     _doh_cache: Dict[str, str] = {}
 
     @classmethod
-    def _post_with_doh_fallback(cls, cloud_url: str, payload: Dict[str, str]):
+    def _request_with_doh_fallback(cls, method: str, url: str, **kwargs):
         import socket
         from urllib.parse import urlparse
         import requests
 
-        endpoint = f"{cloud_url}/synthesize"
         try:
-            return requests.post(endpoint, json=payload, timeout=60)
+            return requests.request(method, url, **kwargs)
         except requests.exceptions.ConnectionError:
-            parsed = urlparse(cloud_url)
+            parsed = urlparse(url)
             host = parsed.hostname
             if not host:
                 raise
@@ -226,17 +225,52 @@ class OmniVoiceTTSEngine(TTSEngine):
 
             orig_getaddrinfo = socket.getaddrinfo
 
-            def _patched_getaddrinfo(h, p, *args, **kwargs):
+            def _patched_getaddrinfo(h, p, *args, **kwargs_gai):
                 if h == host:
                     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, p))]
-                return orig_getaddrinfo(h, p, *args, **kwargs)
+                return orig_getaddrinfo(h, p, *args, **kwargs_gai)
 
             with cls._lock:
                 socket.getaddrinfo = _patched_getaddrinfo
                 try:
-                    return requests.post(endpoint, json=payload, timeout=60)
+                    return requests.request(method, url, **kwargs)
                 finally:
                     socket.getaddrinfo = orig_getaddrinfo
+
+    @classmethod
+    def check_health(cls) -> Dict[str, str]:
+        cloud_url = (os.environ.get("OMNIVOICE_CLOUD_URL") or "").strip().rstrip("/")
+        if not cloud_url:
+            return {"mode": "local"}
+        resp = cls._request_with_doh_fallback("GET", f"{cloud_url}/health", timeout=15)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"OmniVoice /health failed (HTTP {resp.status_code}): {resp.text[:300]}")
+        data = resp.json()
+        if data.get("status") != "ok":
+            raise RuntimeError(f"OmniVoice /health returned unexpected payload: {data}")
+        return data
+
+    @classmethod
+    def _split_long_text(cls, text: str, max_chars: int = 320) -> List[str]:
+        import re
+
+        clean = " ".join(text.split()).strip()
+        if len(clean) <= max_chars:
+            return [clean]
+        parts = re.split(r"(?<=[.!?])\s+", clean)
+        chunks: List[str] = []
+        current = ""
+        for part in parts:
+            if not current:
+                current = part
+            elif len(current) + 1 + len(part) <= max_chars:
+                current = f"{current} {part}"
+            else:
+                chunks.append(current)
+                current = part
+        if current:
+            chunks.append(current)
+        return chunks or [clean]
 
     @classmethod
     def _synthesize_sync(
@@ -247,33 +281,55 @@ class OmniVoiceTTSEngine(TTSEngine):
         out_path: Path,
         rate: str,
     ) -> None:
+        import numpy as np
         import soundfile as sf
 
         cloud_url = (os.environ.get("OMNIVOICE_CLOUD_URL") or "").strip().rstrip("/")
+        text_chunks = cls._split_long_text(text)
+
         if cloud_url:
-            resp = cls._post_with_doh_fallback(
-                cloud_url,
-                {
-                    "text": text,
-                    "language": lang_code or "en",
-                    "voice": voice,
-                    "rate": rate,
-                },
-            )
-            resp.raise_for_status()
+            wav_parts = []
+            sr_val = 24000
+            for chunk in text_chunks:
+                resp = cls._request_with_doh_fallback(
+                    "POST",
+                    f"{cloud_url}/synthesize",
+                    json={
+                        "text": chunk,
+                        "language": lang_code or "en",
+                        "voice": voice,
+                        "rate": rate,
+                    },
+                    timeout=120,
+                )
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"OmniVoice /synthesize failed (HTTP {resp.status_code}) at {cloud_url}: {resp.text[:400]}"
+                    )
+                if len(text_chunks) == 1:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(resp.content)
+                    return
+                import io
+                data, sr_val = sf.read(io.BytesIO(resp.content), dtype="float32")
+                wav_parts.append(data)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_bytes(resp.content)
+            sf.write(str(out_path), np.concatenate(wav_parts, axis=0), sr_val)
             return
 
         model = cls._get_local_model()
+        wav_parts = []
         with cls._lock:
-            audio = model.generate(
-                text=text,
-                instruct=voice or "male, young adult, moderate pitch, american accent",
-            )
-        first = audio[0] if isinstance(audio, (list, tuple)) else audio
-        wav = first.squeeze(0).detach().cpu().float().numpy() if hasattr(first, "detach") else first
-        sf.write(str(out_path), wav, 24000)
+            for chunk in text_chunks:
+                audio = model.generate(
+                    text=chunk,
+                    instruct=voice or "male, young adult, moderate pitch, american accent",
+                )
+                first = audio[0] if isinstance(audio, (list, tuple)) else audio
+                wav = first.squeeze(0).detach().cpu().float().numpy() if hasattr(first, "detach") else first
+                wav_parts.append(wav)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_path), np.concatenate(wav_parts, axis=0), 24000)
 
     async def synthesize(
         self,

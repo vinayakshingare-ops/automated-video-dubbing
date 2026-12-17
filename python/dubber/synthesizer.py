@@ -84,7 +84,8 @@ async def _synthesize_all_async(
         seg_voice = profile.voice if profile else default_voice
         tts_text = apply_pronunciation_corrections(raw_text, voice=seg_voice)
 
-        out_path = tts_dir / f"seg_{seg.index:04d}.mp3"
+        ext = "wav" if primary_engine.name in ("omnivoice", "kokoro") else "mp3"
+        out_path = tts_dir / f"seg_{seg.index:04d}.{ext}"
         engine_used = ""
 
         async with semaphore:
@@ -114,10 +115,10 @@ async def _synthesize_all_async(
                             flush=True,
                         )
                 else:
-                    print(
-                        f"[warn] Seg {seg.index:04d} TTS ({primary_engine.name}) failed: {primary_err}",
-                        flush=True,
-                    )
+                    msg = f"Seg {seg.index:04d} TTS ({primary_engine.name}) failed: {primary_err}"
+                    print(f"[error] {msg}", flush=True)
+                    if primary_engine.name == "omnivoice":
+                        raise RuntimeError(msg) from primary_err
 
             if engine_used and out_path.exists() and out_path.stat().st_size > 0:
                 duration = await asyncio.to_thread(_measure_duration, out_path)
@@ -208,14 +209,20 @@ def synthesize_segments(
     chosen_name = "gtts" if prefer_gtts else engine_name
     primary = TTSRegistry.get(chosen_name)
 
+    if chosen_name == "omnivoice":
+        primary.check_health()
+
     if fallback_engine_name:
         fb_name = fallback_engine_name
     elif chosen_name == "omnivoice":
-        fb_name = "kokoro"
+        # Never silently fall back to gTTS/other voices when OmniVoice is requested.
+        fb_name = None
     elif chosen_name == "kokoro":
         fb_name = "edge"
     else:
         fb_name = "gtts"
+
+    effective_concurrency = min(concurrency, 2) if chosen_name == "omnivoice" else concurrency
 
     fallback = TTSRegistry.get(fb_name) if fb_name else None
     default_voice = voice_override or lang_config.default_voice
@@ -232,7 +239,7 @@ def synthesize_segments(
             default_voice=default_voice,
             tts_rate=tts_rate,
             tts_pitch=tts_pitch,
-            concurrency=concurrency,
+            concurrency=effective_concurrency,
             progress_cb=progress_cb,
         )
     )

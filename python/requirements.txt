@@ -1,5 +1,7 @@
 yt-dlp>=2024.10.0
 faster-whisper>=1.0.3
+nvidia-cublas-cu12; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cudnn-cu12; sys_platform == "win32" or sys_platform == "linux"
 edge-tts>=6.1.12
 gTTS>=2.5.3
 deep-translator>=1.11.4

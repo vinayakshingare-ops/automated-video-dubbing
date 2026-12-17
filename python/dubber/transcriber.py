@@ -3,8 +3,34 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import site
 import subprocess
+import sys
 from typing import Callable, List, Optional, Tuple
+
+
+def _register_nvidia_dlls() -> None:
+    """Add pip-installed NVIDIA CUDA/cuDNN bin folders to Windows DLL search path."""
+    if sys.platform != "win32":
+        return
+    candidates = []
+    for sp in site.getsitepackages():
+        nvidia_root = Path(sp) / "nvidia"
+        if nvidia_root.is_dir():
+            candidates.extend(nvidia_root.glob("*/bin"))
+    for bin_dir in candidates:
+        if bin_dir.is_dir():
+            bin_str = str(bin_dir)
+            if bin_str not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = bin_str + os.pathsep + os.environ.get("PATH", "")
+            try:
+                os.add_dll_directory(bin_str)
+            except OSError:
+                pass
+
+
+_register_nvidia_dlls()
+
 import ctranslate2
 from faster_whisper import BatchedInferencePipeline, WhisperModel
 

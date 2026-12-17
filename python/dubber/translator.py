@@ -59,10 +59,16 @@ def _contains_devanagari(text: str) -> bool:
 
 
 def _clean_for_tts(text: str) -> str:
-    """Normalize whitespace and punctuation for natural TTS prosody."""
+    """Normalize whitespace/punctuation and collapse repeated phrase loops for natural TTS."""
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     cleaned = re.sub(r"\s+([.,!?;:])", r"\1", cleaned)
-    return cleaned
+    # Collapse immediately repeated sentences (e.g., "Hello there. Hello there.")
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    deduped: List[str] = []
+    for sent in sentences:
+        if not deduped or sent.lower() != deduped[-1].lower():
+            deduped.append(sent)
+    return " ".join(deduped) if deduped else cleaned
 
 
 def _is_valid_translation(translated: str, target_lang: str) -> bool:

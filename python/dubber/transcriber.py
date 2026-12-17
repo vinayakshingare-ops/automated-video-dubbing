@@ -1,9 +1,11 @@
 """Chunked, VAD-filtered speech transcription powered by faster-whisper."""
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 import math
 import os
 from pathlib import Path
+import re
 import site
 import subprocess
 import sys
@@ -109,34 +111,60 @@ def _resolve_device_and_compute(
     return resolved_device, resolved_compute, safe_batch
 
 
+def _remove_phrase_loops(text: str) -> str:
+    """Collapse consecutive repeated multi-word phrases inside one segment."""
+    words = text.split()
+    if len(words) < 6:
+        return text
+    for n in range(min(6, len(words) // 2), 1, -1):
+        i = 0
+        out: List[str] = []
+        while i < len(words):
+            phrase = words[i : i + n]
+            out.extend(phrase)
+            i += n
+            while i + n <= len(words) and [w.lower() for w in words[i : i + n]] == [w.lower() for w in phrase]:
+                i += n
+        words = out
+    return " ".join(words)
+
+
 def validate_and_clean_segments(raw_segments: List[TranscriptSegment]) -> List[TranscriptSegment]:
     """
-    Remove empty, invalid-timestamp, or consecutive duplicate/hallucinated segments
-    while preserving legitimate speech.
+    Remove empty, invalid-timestamp, overlapping-duplicate, or hallucinated
+    segments while preserving legitimate speech and monotonic timestamps.
     """
     cleaned: List[TranscriptSegment] = []
     prev_norm = ""
+    prev_end = 0.0
 
-    for seg in raw_segments:
-        text = (seg.text or "").strip()
+    for seg in sorted(raw_segments, key=lambda s: (s.start, s.end)):
+        text = _remove_phrase_loops((seg.text or "").strip())
         if not text:
             continue
         if seg.end <= seg.start or seg.start < 0:
             continue
-        # Filter extreme compression hallucinations (e.g. "ha ha ha ha...")
         if seg.compression_ratio > 2.6 and seg.avg_logprob < -1.2:
             continue
 
-        norm = " ".join(text.lower().split())
-        if norm == prev_norm and len(norm) > 4:
-            # Consecutive identical hallucinated repeat
+        norm = re.sub(r"\s+", " ", text.lower())
+        if prev_norm:
+            similarity = SequenceMatcher(None, norm, prev_norm).ratio()
+            if (norm == prev_norm or similarity >= 0.88) and len(norm) > 4:
+                continue
+            if seg.start < prev_end and similarity >= 0.70:
+                continue
+
+        adj_start = max(float(seg.start), prev_end)
+        adj_end = float(seg.end)
+        if adj_end <= adj_start + 0.05:
             continue
 
         cleaned.append(
             TranscriptSegment(
                 index=len(cleaned),
-                start=float(seg.start),
-                end=float(seg.end),
+                start=adj_start,
+                end=adj_end,
                 text=text,
                 avg_logprob=seg.avg_logprob,
                 no_speech_prob=seg.no_speech_prob,
@@ -144,6 +172,7 @@ def validate_and_clean_segments(raw_segments: List[TranscriptSegment]) -> List[T
             )
         )
         prev_norm = norm
+        prev_end = adj_end
 
     return cleaned
 

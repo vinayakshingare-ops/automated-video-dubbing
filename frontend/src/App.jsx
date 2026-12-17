@@ -43,8 +43,20 @@ export default function App() {
       }
     };
 
-    evtSource.onerror = () => {
+    evtSource.onerror = async () => {
       evtSource.close();
+      try {
+        const res = await fetch(`/api/jobs/${activeJob.id}`);
+        if (res.status === 404) {
+          setSubmitError("Backend restarted; previous job session ended. Please start a fresh dub.");
+          setActiveJob(null);
+        } else if (res.ok) {
+          const data = await res.json();
+          if (data?.job) setActiveJob(data.job);
+        }
+      } catch {
+        // Ignore network errors
+      }
     };
 
     return () => evtSource.close();

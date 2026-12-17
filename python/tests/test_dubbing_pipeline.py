@@ -17,11 +17,11 @@ from dubber.mixer import (
     verify_timeline_audio_presence,
 )
 from dubber.pronunciation_dictionary import apply_pronunciation_corrections
-from dubber.speaker_detection import detect_speakers, parse_speaker_voice_overrides
-from dubber.synthesizer import SynthesizedSegment
+from dubber.speaker_detection import detect_speakers, extract_speaker_references, parse_speaker_voice_overrides
+from dubber.synthesizer import SynthesizedSegment, _deduplicate_for_tts
 from dubber.timestamp_sync import TimelineSegment, resolve_timeline_conflicts, split_long_sentence
-from dubber.transcriber import TranscriptSegment, validate_and_clean_segments
-from dubber.translator import _contains_devanagari, _is_valid_translation
+from dubber.transcriber import TranscriptSegment, _remove_phrase_loops, validate_and_clean_segments
+from dubber.translator import TranslatedSegment, _clean_for_tts, _contains_devanagari, _is_valid_translation
 
 
 def _write_tone_wav(path: Path, duration_sec: float, freq_hz: float = 440.0, sr: int = 44100) -> None:
@@ -63,6 +63,27 @@ class TestTranscriptionValidation(unittest.TestCase):
         cleaned = validate_and_clean_segments(raw)
         self.assertEqual(len(cleaned), 2)
 
+    def test_phrase_loop_and_overlapping_duplicate_removed(self):
+        self.assertEqual(
+            _remove_phrase_loops("यह बहुत अच्छा है यह बहुत अच्छा है"),
+            "यह बहुत अच्छा है",
+        )
+        raw = [
+            TranscriptSegment(0, 0.0, 3.0, "Welcome to Mumbai today"),
+            TranscriptSegment(1, 2.2, 4.5, "Welcome to Mumbai today"),  # overlapping duplicate
+        ]
+        cleaned = validate_and_clean_segments(raw)
+        self.assertEqual(len(cleaned), 1)
+
+    def test_translation_dedup_and_tts_dedup(self):
+        self.assertEqual(_clean_for_tts("Hello world. Hello world."), "Hello world.")
+        segs = [
+            TranslatedSegment(0, 0.0, 2.0, "a", "Hello"),
+            TranslatedSegment(0, 0.0, 2.0, "a", "Hello"),
+            TranslatedSegment(1, 2.0, 4.0, "b", "World"),
+        ]
+        self.assertEqual(len(_deduplicate_for_tts(segs)), 2)
+
 
 class TestTranslationValidation(unittest.TestCase):
     def test_devanagari_and_empty_rejected_for_english(self):
@@ -100,6 +121,10 @@ class TestSpeakerDetectionAndPronunciation(unittest.TestCase):
             self.assertEqual(profiles[spk_ids[0]].gender, "male")
             self.assertEqual(profiles[spk_ids[1]].gender, "female")
             self.assertNotEqual(profiles[spk_ids[0]].voice, profiles[spk_ids[1]].voice)
+
+            refs = extract_speaker_references(wav_path, segs, spk_ids, profiles, Path(tmp) / "refs")
+            self.assertEqual(len(refs), 2)
+            self.assertTrue(refs["speaker_0"].exists() and refs["speaker_0"].stat().st_size > 1000)
 
             overrides = parse_speaker_voice_overrides("speaker_0=en-US-GuyNeural,speaker_1=en-US-AriaNeural")
             _, overridden = detect_speakers(wav_path, segs, voice_overrides=overrides)

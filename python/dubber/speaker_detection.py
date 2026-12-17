@@ -28,6 +28,80 @@ class SpeakerProfile:
     voice: str
     median_f0_hz: float
     segment_count: int
+    reference_wav: Optional[Path] = None
+
+
+def extract_speaker_references(
+    wav_path: Path,
+    segments: List[TranscriptSegment],
+    speaker_ids: List[str],
+    profiles: Dict[str, SpeakerProfile],
+    refs_dir: Path,
+    target_duration_sec: float = 15.0,
+) -> Dict[str, Path]:
+    """
+    Extract clean reference audio WAVs (10-25s) per detected speaker from the
+    original Hindi audio track for cross-lingual voice cloning.
+    """
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    sr, audio = _read_wav_mono_float(wav_path)
+    ref_paths: Dict[str, Path] = {}
+
+    for spk_id in sorted(profiles.keys()):
+        candidates = []
+        for idx, seg in enumerate(segments):
+            if idx < len(speaker_ids) and speaker_ids[idx] == spk_id:
+                dur = seg.end - seg.start
+                if dur < 1.2:
+                    continue
+                s_i = max(0, int(seg.start * sr))
+                e_i = min(len(audio), int(seg.end * sr))
+                sl = audio[s_i:e_i]
+                if sl.size == 0:
+                    continue
+                rms = float(np.sqrt(np.mean(sl ** 2)))
+                if rms >= 0.01:
+                    candidates.append((dur * min(rms, 0.2), dur, sl))
+
+        # Fallback: include shorter segments if no >=1.2s clips existed
+        if not candidates:
+            for idx, seg in enumerate(segments):
+                if idx < len(speaker_ids) and speaker_ids[idx] == spk_id:
+                    s_i = max(0, int(seg.start * sr))
+                    e_i = min(len(audio), int(seg.end * sr))
+                    sl = audio[s_i:e_i]
+                    if sl.size > 0:
+                        candidates.append((seg.end - seg.start, seg.end - seg.start, sl))
+
+        if not candidates:
+            continue
+
+        # Sort by quality score descending, pick up to target_duration_sec
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        chosen: List[np.ndarray] = []
+        accum_sec = 0.0
+        pause = np.zeros(int(sr * 0.12), dtype=np.float32)
+
+        for _, dur, sl in candidates:
+            chosen.append(sl)
+            chosen.append(pause)
+            accum_sec += dur
+            if accum_sec >= target_duration_sec:
+                break
+
+        merged = np.clip(np.concatenate(chosen), -1.0, 1.0)
+        pcm = (merged * 32767.0).astype(np.int16)
+        out_wav = refs_dir / f"{spk_id}_ref.wav"
+        with wave.open(str(out_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+
+        ref_paths[spk_id] = out_wav
+        profiles[spk_id].reference_wav = out_wav
+
+    return ref_paths
 
 
 def _read_wav_mono_float(wav_path: Path) -> Tuple[int, np.ndarray]:

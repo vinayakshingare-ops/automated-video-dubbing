@@ -64,6 +64,12 @@ def parse_args() -> argparse.Namespace:
         default=20,
         help="Max segments per translation batch (default: 20)",
     )
+    parser.add_argument(
+        "--bg-volume",
+        type=float,
+        default=0.12,
+        help="Volume of original background audio preserved under dubbed voice (0.0 to 1.0, default: 0.12)",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate audio/video files")
     parser.add_argument(
         "--non-interactive",
@@ -115,8 +121,8 @@ def main() -> int:
         prefer_gtts=args.gtts,
         use_whisper_translate=args.whisper_translate,
         workers=args.workers,
-        chunk_duration=args.chunk_duration,
         batch_size=args.batch_size,
+        bg_volume=args.bg_volume,
         keep_temp=args.keep_temp,
         json_events=args.json_events,
     )

@@ -27,8 +27,9 @@ class DubbingOptions:
     prefer_gtts: bool = False
     use_whisper_translate: bool = False
     workers: int = 4
-    chunk_duration: int = 120
+    whisper_batch_size: int = 16
     batch_size: int = 20
+    bg_volume: float = 0.12
     keep_temp: bool = False
     json_events: bool = False
 
@@ -79,8 +80,7 @@ def run_dubbing_pipeline(
             wav_path,
             model_name=options.whisper_model,
             task=whisper_task,
-            chunk_duration_sec=options.chunk_duration,
-            max_workers=options.workers,
+            batch_size=options.whisper_batch_size,
             progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
 
@@ -130,7 +130,7 @@ def run_dubbing_pipeline(
             engine_name=engine_name,
             voice_override=options.voice,
             prefer_gtts=options.prefer_gtts,
-            concurrency=max(4, options.workers + 2),
+            concurrency=max(8, options.workers * 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
         emit("synthesize", 85, f"Synthesized {len(synthesized)} audio clips.")
@@ -154,6 +154,7 @@ def run_dubbing_pipeline(
             video_path=video_path,
             dubbed_audio_path=aligned_audio_path,
             output_video_path=output_path,
+            bg_volume=options.bg_volume,
         )
 
         emit("done", 100, f"Dubbed video saved successfully: {output_path}")

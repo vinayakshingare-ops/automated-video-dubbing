@@ -61,7 +61,7 @@ def parse_args() -> argparse.Namespace:
         help="Pluggable TTS engine to use (default: edge)",
     )
     parser.add_argument("--voice", type=str, default=None, help="Optional TTS voice override")
-    parser.add_argument("--tts-rate", type=str, default="+2%", help="Edge-TTS speaking rate (e.g. '+2%%', '+10%%')")
+    parser.add_argument("--tts-rate", type=str, default="+5%", help="TTS speaking rate (e.g. '+5%%', '+10%%')")
     parser.add_argument("--tts-pitch", type=str, default="+1Hz", help="Edge-TTS pitch adjustment (e.g. '+1Hz', '-2Hz')")
     parser.add_argument(
         "--omnivoice-url",
@@ -94,8 +94,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--workers",
         type=int,
-        default=4,
-        help="Parallel worker count for chunked transcription, translation, and mixing (default: 4)",
+        default=6,
+        help="Parallel worker count for chunked transcription, translation, and mixing (default: 6)",
     )
     parser.add_argument(
         "--chunk-duration",
@@ -106,8 +106,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=20,
-        help="Max segments per translation batch (default: 20)",
+        default=24,
+        help="Max segments per translation batch (default: 24)",
     )
     parser.add_argument(
         "--cookies",

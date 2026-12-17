@@ -32,7 +32,7 @@ class JobManager extends EventEmitter {
     this.jobs = new Map();
   }
 
-  createJob({ url = "", videoFile = "", targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+2%", ttsPitch = "+1Hz", omnivoiceUrl = "", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" }) {
+  createJob({ url = "", videoFile = "", targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+5%", ttsPitch = "+1Hz", omnivoiceUrl = "", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" }) {
     const id = uuidv4();
     const outputDir = path.resolve(process.env.OUTPUT_DIR || DEFAULT_OUTPUT_DIR, id);
     fs.mkdirSync(outputDir, { recursive: true });
@@ -94,7 +94,7 @@ class JobManager extends EventEmitter {
       "--tts-engine",
       ttsEngine || "edge",
       "--tts-rate",
-      ttsRate || "+2%",
+      ttsRate || "+5%",
       "--tts-pitch",
       ttsPitch || "+1Hz",
       "--output-dir",

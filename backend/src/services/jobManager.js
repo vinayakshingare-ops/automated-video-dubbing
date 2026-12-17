@@ -91,6 +91,7 @@ class JobManager extends EventEmitter {
     if (useGtts) args.push("--gtts");
     if (voice) args.push("--voice", voice);
     if (preserveBgMusic) args.push("--preserve-bg-music");
+    if (job.targetLang.toLowerCase() === "en") args.push("--whisper-translate");
 
     job.status = "processing";
     this.#notify(job);

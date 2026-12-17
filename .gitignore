@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build outputs
+dist/
+build/
+
+# Environment & secrets
+.env
+.env.local
+
+# Generated media & temp files
+output/
+*.mp4
+*.mp3
+*.wav
+*.m4a
+temp_mux_audio*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

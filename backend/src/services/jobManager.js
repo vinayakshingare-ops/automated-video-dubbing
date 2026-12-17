@@ -32,7 +32,7 @@ class JobManager extends EventEmitter {
     this.jobs = new Map();
   }
 
-  createJob({ url = "", videoFile = "", targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+2%", ttsPitch = "+1Hz", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" }) {
+  createJob({ url = "", videoFile = "", targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+2%", ttsPitch = "+1Hz", omnivoiceUrl = "", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" }) {
     const id = uuidv4();
     const outputDir = path.resolve(process.env.OUTPUT_DIR || DEFAULT_OUTPUT_DIR, id);
     fs.mkdirSync(outputDir, { recursive: true });
@@ -45,6 +45,7 @@ class JobManager extends EventEmitter {
       whisperModel,
       device,
       ttsEngine,
+      omnivoiceUrl,
       cookiesFromBrowser,
       preserveBgMusic,
       status: "queued",
@@ -59,7 +60,7 @@ class JobManager extends EventEmitter {
     };
 
     this.jobs.set(id, job);
-    this.#spawnPythonWorker(job, outputDir, { useGtts, voice, ttsEngine, ttsRate, ttsPitch, preserveBgMusic, videoFile, cookiesFromBrowser });
+    this.#spawnPythonWorker(job, outputDir, { useGtts, voice, ttsEngine, ttsRate, ttsPitch, omnivoiceUrl, preserveBgMusic, videoFile, cookiesFromBrowser });
     return job;
   }
 
@@ -73,7 +74,7 @@ class JobManager extends EventEmitter {
     );
   }
 
-  #spawnPythonWorker(job, outputDir, { useGtts, voice, ttsEngine, ttsRate, ttsPitch, preserveBgMusic, videoFile, cookiesFromBrowser }) {
+  #spawnPythonWorker(job, outputDir, { useGtts, voice, ttsEngine, ttsRate, ttsPitch, omnivoiceUrl, preserveBgMusic, videoFile, cookiesFromBrowser }) {
     const pythonBin = process.env.PYTHON_BIN || "python";
     const args = [PYTHON_SCRIPT];
 
@@ -104,6 +105,7 @@ class JobManager extends EventEmitter {
 
     if (useGtts) args.push("--gtts");
     if (voice) args.push("--voice", voice);
+    if (omnivoiceUrl) args.push("--omnivoice-url", omnivoiceUrl);
     if (preserveBgMusic) args.push("--preserve-bg-music");
     if (cookiesFromBrowser) args.push("--cookies-from-browser", cookiesFromBrowser);
     if (job.targetLang.toLowerCase() === "en") args.push("--whisper-translate");

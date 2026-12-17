@@ -16,6 +16,7 @@ const DEVICE_OPTIONS = [
 const TTS_ENGINE_OPTIONS = [
   { id: "kokoro", label: "Kokoro-ONNX (82M Studio Humanized · Offline Default)" },
   { id: "edge", label: "Edge-TTS (Expressive Neural · Online)" },
+  { id: "omnivoice", label: "OmniVoice (Cloud GPU Bridge · 8GB+ VRAM)" },
 ];
 
 const VOICE_OPTIONS = [
@@ -44,6 +45,7 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("small");
   const [ttsEngine, setTtsEngine] = useState("kokoro");
+  const [omnivoiceUrl, setOmnivoiceUrl] = useState("");
   const [voice, setVoice] = useState("am_michael");
   const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
   const [cookiesFromBrowser, setCookiesFromBrowser] = useState("");
@@ -54,11 +56,11 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
     e.preventDefault();
     if (sourceMode === "file") {
       if (!file) return;
-      onSubmit({ file, targetLang, whisperModel, ttsEngine, voice, device, preserveBgMusic, useGtts });
+      onSubmit({ file, targetLang, whisperModel, ttsEngine, omnivoiceUrl, voice, device, preserveBgMusic, useGtts });
       return;
     }
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, ttsEngine, voice, device, cookiesFromBrowser, preserveBgMusic, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, ttsEngine, omnivoiceUrl, voice, device, cookiesFromBrowser, preserveBgMusic, useGtts });
   };
 
   return (
@@ -191,6 +193,20 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
             ))}
           </select>
         </div>
+
+        {ttsEngine === "omnivoice" && (
+          <div className="full-width">
+            <label htmlFor="omnivoice-url">OmniVoice Cloud GPU URL (from Google Colab / RunPod running cloud_gpu/omnivoice_server.py)</label>
+            <input
+              id="omnivoice-url"
+              type="url"
+              placeholder="https://xxxx.trycloudflare.com (or leave blank if OMNIVOICE_CLOUD_URL is in backend/.env)"
+              value={omnivoiceUrl}
+              onChange={(e) => setOmnivoiceUrl(e.target.value)}
+              disabled={disabled}
+            />
+          </div>
+        )}
 
         <div className="full-width">
           <label htmlFor="compute-device">Compute Device (GPU / CPU)</label>

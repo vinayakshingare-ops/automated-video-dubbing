@@ -64,6 +64,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tts-rate", type=str, default="+2%", help="Edge-TTS speaking rate (e.g. '+2%%', '+10%%')")
     parser.add_argument("--tts-pitch", type=str, default="+1Hz", help="Edge-TTS pitch adjustment (e.g. '+1Hz', '-2Hz')")
     parser.add_argument(
+        "--omnivoice-url",
+        type=str,
+        default=None,
+        help="Cloud GPU OmniVoice server URL (e.g. https://xxxx.trycloudflare.com)",
+    )
+    parser.add_argument(
         "--no-multi-speaker",
         action="store_true",
         help="Disable multi-speaker detection and use a single voice",
@@ -151,6 +157,10 @@ def main() -> int:
         if not url:
             print("Error: A valid YouTube URL is required.", file=sys.stderr)
             return 1
+
+    if args.omnivoice_url:
+        import os
+        os.environ["OMNIVOICE_CLOUD_URL"] = args.omnivoice_url.strip()
 
     prompt_cb = None
     target_lang = args.target_lang or "en"

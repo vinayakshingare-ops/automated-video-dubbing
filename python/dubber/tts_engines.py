@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 import asyncio
+import os
 from pathlib import Path
 import threading
 import time
@@ -170,6 +171,92 @@ class KokoroTTSEngine(TTSEngine):
         await asyncio.to_thread(self._synthesize_sync, text, voice, out_path, rate)
 
 
+class OmniVoiceTTSEngine(TTSEngine):
+    """
+    k2-fsa/OmniVoice TTS engine supporting:
+      1. Remote Cloud GPU server via OMNIVOICE_CLOUD_URL (recommended for 4GB VRAM localhost)
+      2. Direct local GPU inference when `omnivoice` is installed on an 8GB+ VRAM machine
+    """
+
+    name = "omnivoice"
+    _lock = threading.Lock()
+    _local_model = None
+
+    @classmethod
+    def _get_local_model(cls):
+        with cls._lock:
+            if cls._local_model is None:
+                import torch
+                from omnivoice import OmniVoice  # type: ignore
+
+                device_map = "cuda:0" if torch.cuda.is_available() else "cpu"
+                cls._local_model = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map=device_map)
+            return cls._local_model
+
+    @classmethod
+    def _synthesize_sync(
+        cls,
+        text: str,
+        lang_code: str,
+        voice: str,
+        out_path: Path,
+        rate: str,
+    ) -> None:
+        import requests
+        import soundfile as sf
+
+        cloud_url = (os.environ.get("OMNIVOICE_CLOUD_URL") or "").strip().rstrip("/")
+        if cloud_url:
+            resp = requests.post(
+                f"{cloud_url}/synthesize",
+                json={
+                    "text": text,
+                    "language": lang_code or "en",
+                    "voice": voice,
+                    "rate": rate,
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(resp.content)
+            return
+
+        model = cls._get_local_model()
+        with cls._lock:
+            audio_arr, sr = model.generate_voice_design(
+                text=text,
+                language=lang_code or "en",
+                instruct=f"Clear, natural, expressive {voice or 'male'} narrator voice.",
+            )
+        sf.write(str(out_path), audio_arr, sr)
+
+    async def synthesize(
+        self,
+        text: str,
+        lang_config: LanguageConfig,
+        out_path: Path,
+        voice_override: Optional[str] = None,
+        rate: str = "+0%",
+        pitch: str = "+0Hz",
+        retries: int = 3,
+    ) -> None:
+        voice = voice_override or "male narrator"
+        last_err: Optional[Exception] = None
+        for attempt in range(retries):
+            try:
+                await asyncio.to_thread(
+                    self._synthesize_sync, text, lang_config.code, voice, out_path, rate
+                )
+                if out_path.exists() and out_path.stat().st_size > 0:
+                    return
+            except Exception as exc:
+                last_err = exc
+                await asyncio.sleep(0.5 * (2 ** attempt))
+        if last_err:
+            raise last_err
+
+
 class TTSRegistry:
     """Registry allowing new TTS engines to be plugged in."""
 
@@ -177,6 +264,7 @@ class TTSRegistry:
         EdgeTTSEngine.name: EdgeTTSEngine,
         GTTSEngine.name: GTTSEngine,
         KokoroTTSEngine.name: KokoroTTSEngine,
+        OmniVoiceTTSEngine.name: OmniVoiceTTSEngine,
     }
 
     @classmethod

@@ -81,6 +81,7 @@ export default function App() {
         form.append("whisperModel", payload.whisperModel);
         form.append("device", payload.device);
         form.append("ttsEngine", payload.ttsEngine || "edge");
+        form.append("omnivoiceUrl", payload.omnivoiceUrl || "");
         form.append("voice", payload.voice || "");
         form.append("preserveBgMusic", String(Boolean(payload.preserveBgMusic)));
         form.append("useGtts", String(Boolean(payload.useGtts)));

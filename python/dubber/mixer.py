@@ -1,29 +1,31 @@
-"""Time-aligned audio mixing and video muxing using ffmpeg & moviepy."""
+"""Parallel time-aligned audio mixing and fast stream-copy video muxing."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import List
 import subprocess
+from typing import List, Tuple
 from moviepy.editor import AudioFileClip, VideoFileClip
 from pydub import AudioSegment
 from .synthesizer import SynthesizedSegment
 
 
 def _build_atempo_chain(speed: float) -> str:
-    """
-    Build a valid ffmpeg atempo filter chain.
-    ffmpeg's atempo supports [0.5, 2.0] per filter instance.
-    """
+    """Build a valid ffmpeg atempo filter chain clamped for natural speech."""
     clamped = max(0.75, min(1.5, speed))
     return f"atempo={clamped:.4f}"
 
 
-def _time_stretch_clip(input_path: Path, output_path: Path, target_duration: float, actual_duration: float) -> Path:
+def _time_stretch_clip(
+    input_path: Path,
+    output_path: Path,
+    target_duration: float,
+    actual_duration: float,
+) -> Path:
     """Speed up or slow down a TTS clip slightly so it fits its original timestamp slot."""
     if actual_duration <= 0.05 or target_duration <= 0.05:
         return input_path
 
     ratio = actual_duration / target_duration
-    # Only stretch if difference is noticeable (>8%)
     if 0.92 <= ratio <= 1.08:
         return input_path
 
@@ -47,17 +49,18 @@ def build_aligned_audio_track(
     total_duration_sec: float,
     work_dir: Path,
     output_audio_path: Path,
+    max_workers: int = 6,
 ) -> Path:
     """
-    Place each synthesized segment at its original timestamp, applying gentle
-    atempo speed matching when a segment would overflow into the next line.
+    Time-stretch segments in parallel with ffmpeg atempo, then overlay each clip
+    at its original timestamp into a single master dubbed audio track.
     """
     total_ms = max(int(total_duration_sec * 1000), 1000)
     master_track = AudioSegment.silent(duration=total_ms, frame_rate=44100)
     stretched_dir = work_dir / "stretched"
     stretched_dir.mkdir(parents=True, exist_ok=True)
 
-    for idx, seg in enumerate(segments):
+    def _prepare_clip(idx: int, seg: SynthesizedSegment) -> Tuple[int, int, Path]:
         next_start = segments[idx + 1].start if idx + 1 < len(segments) else total_duration_sec
         available_window = max(seg.end - seg.start, next_start - seg.start, 0.25)
 
@@ -70,9 +73,19 @@ def build_aligned_audio_track(
                 target_duration=available_window,
                 actual_duration=seg.duration,
             )
-
-        clip_audio = AudioSegment.from_file(str(clip_path))
         start_ms = max(0, int(seg.start * 1000))
+        return idx, start_ms, clip_path
+
+    prepared: List[Tuple[int, int, Path]] = []
+    if segments:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(segments))) as pool:
+            futures = [pool.submit(_prepare_clip, i, s) for i, s in enumerate(segments)]
+            for fut in as_completed(futures):
+                prepared.append(fut.result())
+
+    prepared.sort(key=lambda item: item[0])
+    for _, start_ms, clip_path in prepared:
+        clip_audio = AudioSegment.from_file(str(clip_path))
         master_track = master_track.overlay(clip_audio, position=start_ms)
 
     master_track.export(str(output_audio_path), format="mp3", bitrate="192k")
@@ -84,17 +97,45 @@ def merge_audio_with_video(
     dubbed_audio_path: Path,
     output_video_path: Path,
 ) -> Path:
-    """Replace the original video's audio track with the dubbed audio track using MoviePy."""
+    """
+    Replace the original video's audio track without re-encoding visuals (ffmpeg copy),
+    falling back to MoviePy if stream-copy muxing fails on an exotic container.
+    """
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
 
+    fast_cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(video_path),
+        "-i",
+        str(dubbed_audio_path),
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-shortest",
+        str(output_video_path),
+    ]
+    try:
+        subprocess.run(fast_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if output_video_path.exists() and output_video_path.stat().st_size > 0:
+            return output_video_path
+    except Exception:
+        pass
+
+    # Fallback to MoviePy re-muxing
     video_clip = VideoFileClip(str(video_path))
     audio_clip = AudioFileClip(str(dubbed_audio_path))
-
     try:
-        # Match audio duration to video duration
         if audio_clip.duration > video_clip.duration:
             audio_clip = audio_clip.subclip(0, video_clip.duration)
-
         final_clip = video_clip.set_audio(audio_clip)
         final_clip.write_videofile(
             str(output_video_path),

@@ -1,10 +1,10 @@
-"""End-to-end orchestration pipeline for automated video dubbing."""
+"""High-efficiency parallel orchestration pipeline for automated video dubbing."""
 
+from dataclasses import dataclass
 import json
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -22,9 +22,13 @@ class DubbingOptions:
     target_lang: str = "en"
     output_dir: Path = Path("output")
     whisper_model: str = "base"
+    tts_engine: str = "edge"
     voice: Optional[str] = None
     prefer_gtts: bool = False
     use_whisper_translate: bool = False
+    workers: int = 4
+    chunk_duration: int = 120
+    batch_size: int = 20
     keep_temp: bool = False
     json_events: bool = False
 
@@ -40,10 +44,7 @@ def run_dubbing_pipeline(
     on_target_lang_prompt: Optional[Callable[[], str]] = None,
 ) -> Path:
     """
-    Execute the complete dubbing workflow and return the path to the final MP4.
-
-    If `on_target_lang_prompt` is provided, it is called right before translation
-    so the user can interactively choose the target language in the terminal.
+    Execute the parallelized dubbing workflow and return the path to the final MP4.
     """
     def emit(step: str, percent: int, message: str) -> None:
         if options.json_events:
@@ -64,22 +65,23 @@ def run_dubbing_pipeline(
         duration = meta["duration"]
         emit("download", 25, f"Downloaded '{title}' ({duration:.1f}s)")
 
-        emit("transcribe", 30, "Extracting audio for Whisper transcription...")
+        emit("transcribe", 30, "Extracting 16kHz mono audio for faster-whisper...")
         wav_path = extract_audio_wav(video_path, work_dir / "source_audio.wav")
 
-        # Prompt for target language before translation if callback is supplied
         target_lang_input = options.target_lang
         if on_target_lang_prompt is not None:
             target_lang_input = on_target_lang_prompt()
 
         lang_config: LanguageConfig = resolve_language(target_lang_input)
-        emit("transcribe", 38, f"Transcribing speech with Whisper ({options.whisper_model})...")
-
         whisper_task = "translate" if (lang_config.code == "en" and options.use_whisper_translate) else "transcribe"
+
         detected_lang, segments = transcribe_audio(
             wav_path,
             model_name=options.whisper_model,
             task=whisper_task,
+            chunk_duration_sec=options.chunk_duration,
+            max_workers=options.workers,
+            progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
 
         if not segments:
@@ -88,11 +90,11 @@ def run_dubbing_pipeline(
         emit(
             "transcribe",
             50,
-            f"Detected language: '{detected_lang}' | Extracted {len(segments)} speech segments",
+            f"Detected '{detected_lang}' | Extracted {len(segments)} segments via faster-whisper",
         )
 
         if whisper_task == "translate":
-            emit("translate", 60, "Used Whisper direct translation into English.")
+            emit("translate", 65, "Used faster-whisper direct translation into English.")
             translated_segments = [
                 TranslatedSegment(
                     index=s.index,
@@ -104,40 +106,50 @@ def run_dubbing_pipeline(
                 for s in segments
             ]
         else:
-            emit("translate", 55, f"Translating {len(segments)} segments into {lang_config.name} ({lang_config.code})...")
+            emit(
+                "translate",
+                55,
+                f"Batch-translating {len(segments)} segments into {lang_config.name} ({lang_config.code})...",
+            )
             translated_segments = translate_segments(
                 segments=segments,
                 source_lang=detected_lang,
                 target_lang=lang_config.code,
+                max_workers=options.workers,
+                batch_size=options.batch_size,
                 progress_cb=lambda msg: emit("translate", 62, msg),
             )
             emit("translate", 65, f"Translation into {lang_config.name} complete.")
 
-        emit("synthesize", 70, f"Synthesizing natural {lang_config.name} speech...")
+        engine_name = "gtts" if options.prefer_gtts else options.tts_engine
+        emit("synthesize", 70, f"Synthesizing {lang_config.name} speech in parallel ({engine_name})...")
         synthesized = synthesize_segments(
             segments=translated_segments,
             lang_config=lang_config,
             tts_dir=work_dir / "tts",
+            engine_name=engine_name,
             voice_override=options.voice,
             prefer_gtts=options.prefer_gtts,
+            concurrency=max(4, options.workers + 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
         emit("synthesize", 85, f"Synthesized {len(synthesized)} audio clips.")
 
-        emit("mix", 88, "Aligning dubbed clips to original timestamps (atempo)...")
+        emit("mix", 88, "Time-aligning dubbed clips in parallel (ffmpeg atempo)...")
         aligned_audio_path = work_dir / "dubbed_track.mp3"
         build_aligned_audio_track(
             segments=synthesized,
             total_duration_sec=duration,
             work_dir=work_dir,
             output_audio_path=aligned_audio_path,
+            max_workers=max(4, options.workers),
         )
 
         safe_title = _sanitize_filename(title)
         output_filename = f"{safe_title}_dubbed_{lang_config.code}.mp4"
         output_path = options.output_dir.resolve() / output_filename
 
-        emit("mix", 94, f"Merging dubbed audio with video -> {output_path}")
+        emit("mix", 94, f"Muxing dubbed audio with original video (stream copy) -> {output_path}")
         merge_audio_with_video(
             video_path=video_path,
             dubbed_audio_path=aligned_audio_path,

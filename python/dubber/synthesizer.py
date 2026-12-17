@@ -1,16 +1,14 @@
-"""Natural-sounding speech synthesis using Edge-TTS with retries and gTTS fallback."""
+"""Parallel speech synthesis using the pluggable TTSRegistry with fallback support."""
 
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import time
 from typing import Callable, List, Optional
-import edge_tts
-from gtts import gTTS
 from pydub import AudioSegment
 from .config import LanguageConfig
 from .translator import TranslatedSegment
+from .tts_engines import TTSEngine, TTSRegistry
 
 
 @dataclass
@@ -28,46 +26,6 @@ def _has_speakable_text(text: str) -> bool:
     return bool(re.search(r"[^\W_]", text, flags=re.UNICODE))
 
 
-async def _synthesize_edge_tts_with_retry(
-    text: str,
-    voice: str,
-    out_path: Path,
-    retries: int = 3,
-) -> None:
-    last_err: Optional[Exception] = None
-    for attempt in range(retries):
-        try:
-            communicate = edge_tts.Communicate(text=text, voice=voice)
-            await communicate.save(str(out_path))
-            if out_path.exists() and out_path.stat().st_size > 0:
-                return
-        except Exception as exc:
-            last_err = exc
-            await asyncio.sleep(0.5 * (2 ** attempt))
-    if last_err:
-        raise last_err
-
-
-def _synthesize_gtts_with_retry(
-    text: str,
-    lang_code: str,
-    out_path: Path,
-    retries: int = 3,
-) -> None:
-    last_err: Optional[Exception] = None
-    for attempt in range(retries):
-        try:
-            tts = gTTS(text=text, lang=lang_code, slow=False)
-            tts.save(str(out_path))
-            if out_path.exists() and out_path.stat().st_size > 0:
-                return
-        except Exception as exc:
-            last_err = exc
-            time.sleep(0.5 * (2 ** attempt))
-    if last_err:
-        raise last_err
-
-
 def _measure_duration(audio_path: Path) -> float:
     audio = AudioSegment.from_file(str(audio_path))
     return len(audio) / 1000.0
@@ -77,11 +35,13 @@ async def _synthesize_all_async(
     segments: List[TranslatedSegment],
     lang_config: LanguageConfig,
     tts_dir: Path,
-    voice: str,
-    prefer_gtts: bool,
+    primary_engine: TTSEngine,
+    fallback_engine: Optional[TTSEngine],
+    voice_override: Optional[str],
+    concurrency: int,
     progress_cb: Optional[Callable[[str], None]],
 ) -> List[SynthesizedSegment]:
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(max(1, concurrency))
     total = len(segments)
     completed = 0
     results: List[Optional[SynthesizedSegment]] = [None] * total
@@ -97,29 +57,34 @@ async def _synthesize_all_async(
 
         async with semaphore:
             success = False
-            if prefer_gtts:
-                try:
-                    await asyncio.to_thread(
-                        _synthesize_gtts_with_retry, text, lang_config.gtts_lang, out_path
-                    )
-                    success = True
-                except Exception as exc:
-                    print(f"[warn] gTTS failed for segment {seg.index}: {exc}", flush=True)
-            else:
-                try:
-                    await _synthesize_edge_tts_with_retry(text, voice, out_path)
-                    success = True
-                except Exception:
+            try:
+                await primary_engine.synthesize(
+                    text=text,
+                    lang_config=lang_config,
+                    out_path=out_path,
+                    voice_override=voice_override,
+                )
+                success = True
+            except Exception as primary_err:
+                if fallback_engine is not None and fallback_engine.name != primary_engine.name:
                     try:
-                        await asyncio.to_thread(
-                            _synthesize_gtts_with_retry, text, lang_config.gtts_lang, out_path
+                        await fallback_engine.synthesize(
+                            text=text,
+                            lang_config=lang_config,
+                            out_path=out_path,
+                            voice_override=voice_override,
                         )
                         success = True
-                    except Exception as exc:
+                    except Exception as fb_err:
                         print(
-                            f"[warn] Both Edge-TTS and gTTS failed for segment {seg.index}: {exc}",
+                            f"[warn] TTS failed for segment {seg.index} ({primary_engine.name}: {primary_err}; {fallback_engine.name}: {fb_err})",
                             flush=True,
                         )
+                else:
+                    print(
+                        f"[warn] TTS ({primary_engine.name}) failed for segment {seg.index}: {primary_err}",
+                        flush=True,
+                    )
 
             if success and out_path.exists() and out_path.stat().st_size > 0:
                 duration = await asyncio.to_thread(_measure_duration, out_path)
@@ -134,7 +99,7 @@ async def _synthesize_all_async(
 
         completed += 1
         if progress_cb and (completed % 10 == 0 or completed == total):
-            progress_cb(f"Synthesized speech for {completed}/{total} segments")
+            progress_cb(f"Synthesized speech for {completed}/{total} segments ({primary_engine.name})")
 
     await asyncio.gather(*(process_one(i, s) for i, s in enumerate(segments)))
     return [r for r in results if r is not None]
@@ -144,25 +109,30 @@ def synthesize_segments(
     segments: List[TranslatedSegment],
     lang_config: LanguageConfig,
     tts_dir: Path,
+    engine_name: str = "edge",
+    fallback_engine_name: str = "gtts",
     voice_override: Optional[str] = None,
     prefer_gtts: bool = False,
+    concurrency: int = 6,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[SynthesizedSegment]:
     """
-    Synthesize each translated segment to an MP3 file.
-
-    Uses Edge-TTS neural voices with bounded concurrency and retries by default,
-    falling back to gTTS automatically if Edge-TTS fails.
+    Synthesize each translated segment in parallel using a pluggable TTS engine.
     """
     tts_dir.mkdir(parents=True, exist_ok=True)
-    voice = voice_override or lang_config.default_voice
+    chosen_name = "gtts" if prefer_gtts else engine_name
+    primary = TTSRegistry.get(chosen_name)
+    fallback = TTSRegistry.get(fallback_engine_name) if fallback_engine_name else None
+
     return asyncio.run(
         _synthesize_all_async(
             segments=segments,
             lang_config=lang_config,
             tts_dir=tts_dir,
-            voice=voice,
-            prefer_gtts=prefer_gtts,
+            primary_engine=primary,
+            fallback_engine=fallback,
+            voice_override=voice_override,
+            concurrency=concurrency,
             progress_cb=progress_cb,
         )
     )

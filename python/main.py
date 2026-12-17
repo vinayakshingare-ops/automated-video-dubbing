@@ -5,11 +5,12 @@ import sys
 from pathlib import Path
 from dubber.config import SUPPORTED_LANGUAGES
 from dubber.pipeline import DubbingOptions, run_dubbing_pipeline
+from dubber.tts_engines import TTSRegistry
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Automated YouTube Video Dubbing System (yt-dlp + Whisper + Edge-TTS + MoviePy)"
+        description="Automated YouTube Video Dubbing System (yt-dlp + faster-whisper + Pluggable TTS + FFmpeg)"
     )
     parser.add_argument("--url", type=str, help="YouTube video URL to dub")
     parser.add_argument(
@@ -28,15 +29,40 @@ def parse_args() -> argparse.Namespace:
         "--whisper-model",
         type=str,
         default="base",
-        choices=["tiny", "base", "small", "medium", "large"],
-        help="Whisper model size (default: base)",
+        choices=["tiny", "base", "small", "medium", "large-v3"],
+        help="faster-whisper model size (default: base)",
     )
-    parser.add_argument("--voice", type=str, default=None, help="Optional Edge-TTS voice override")
-    parser.add_argument("--gtts", action="store_true", help="Use gTTS instead of Edge-TTS")
+    parser.add_argument(
+        "--tts-engine",
+        type=str,
+        default="edge",
+        choices=TTSRegistry.available_engines(),
+        help="Pluggable TTS engine to use (default: edge)",
+    )
+    parser.add_argument("--voice", type=str, default=None, help="Optional TTS voice override")
+    parser.add_argument("--gtts", action="store_true", help="Shorthand for --tts-engine gtts")
     parser.add_argument(
         "--whisper-translate",
         action="store_true",
-        help="Use Whisper built-in translation when target language is English",
+        help="Use faster-whisper built-in translation when target language is English",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Parallel worker count for chunked transcription, translation, and mixing (default: 4)",
+    )
+    parser.add_argument(
+        "--chunk-duration",
+        type=int,
+        default=120,
+        help="Audio chunk duration in seconds for parallel transcription (default: 120)",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=20,
+        help="Max segments per translation batch (default: 20)",
     )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate audio/video files")
     parser.add_argument(
@@ -74,7 +100,6 @@ def main() -> int:
             print("Error: A valid YouTube URL is required.", file=sys.stderr)
             return 1
 
-    # If target language wasn't explicitly passed and we're interactive, prompt before translation
     prompt_cb = None
     target_lang = args.target_lang or "en"
     if args.target_lang is None and not args.non_interactive:
@@ -85,9 +110,13 @@ def main() -> int:
         target_lang=target_lang,
         output_dir=Path(args.output_dir),
         whisper_model=args.whisper_model,
+        tts_engine=args.tts_engine,
         voice=args.voice,
         prefer_gtts=args.gtts,
         use_whisper_translate=args.whisper_translate,
+        workers=args.workers,
+        chunk_duration=args.chunk_duration,
+        batch_size=args.batch_size,
         keep_temp=args.keep_temp,
         json_events=args.json_events,
     )

@@ -33,6 +33,20 @@ def parse_args() -> argparse.Namespace:
         help="faster-whisper model size (default: base)",
     )
     parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        choices=["auto", "cuda", "cpu"],
+        help="Inference device (default: auto, uses NVIDIA CUDA GPU when available)",
+    )
+    parser.add_argument(
+        "--compute-type",
+        type=str,
+        default="auto",
+        choices=["auto", "int8_float16", "float16", "int8"],
+        help="faster-whisper compute precision (default: auto)",
+    )
+    parser.add_argument(
         "--tts-engine",
         type=str,
         default="edge",
@@ -116,6 +130,8 @@ def main() -> int:
         target_lang=target_lang,
         output_dir=Path(args.output_dir),
         whisper_model=args.whisper_model,
+        device=args.device,
+        compute_type=args.compute_type,
         tts_engine=args.tts_engine,
         voice=args.voice,
         prefer_gtts=args.gtts,

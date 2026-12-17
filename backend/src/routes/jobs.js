@@ -15,7 +15,7 @@ router.get("/jobs", (_req, res) => {
 });
 
 router.post("/jobs", (req, res) => {
-  const { url, targetLang = "en", whisperModel = "base", useGtts = false, voice = "" } = req.body || {};
+  const { url, targetLang = "en", whisperModel = "base", device = "auto", useGtts = false, voice = "" } = req.body || {};
 
   if (!url || typeof url !== "string" || !YOUTUBE_URL_REGEX.test(url.trim())) {
     return res.status(400).json({ error: "Please provide a valid YouTube URL." });
@@ -25,6 +25,7 @@ router.post("/jobs", (req, res) => {
     url: url.trim(),
     targetLang: String(targetLang).trim() || "en",
     whisperModel: String(whisperModel).trim() || "base",
+    device: String(device || "auto").trim(),
     useGtts: Boolean(useGtts),
     voice: String(voice || "").trim(),
   });

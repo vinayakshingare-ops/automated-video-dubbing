@@ -7,16 +7,23 @@ const WHISPER_MODELS = [
   { id: "medium", label: "Medium (High accuracy)" },
 ];
 
+const DEVICE_OPTIONS = [
+  { id: "auto", label: "Auto (NVIDIA GPU if available)" },
+  { id: "cuda", label: "NVIDIA CUDA (GPU)" },
+  { id: "cpu", label: "CPU (int8)" },
+];
+
 export default function JobForm({ languages, onSubmit, disabled }) {
   const [url, setUrl] = useState("");
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("base");
+  const [device, setDevice] = useState("auto");
   const [useGtts, setUseGtts] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, device, useGtts });
   };
 
   return (
@@ -62,6 +69,22 @@ export default function JobForm({ languages, onSubmit, disabled }) {
             {WHISPER_MODELS.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="full-width">
+          <label htmlFor="compute-device">Compute Device (GPU / CPU)</label>
+          <select
+            id="compute-device"
+            value={device}
+            onChange={(e) => setDevice(e.target.value)}
+            disabled={disabled}
+          >
+            {DEVICE_OPTIONS.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.label}
               </option>
             ))}
           </select>

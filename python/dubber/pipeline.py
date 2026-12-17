@@ -22,6 +22,8 @@ class DubbingOptions:
     target_lang: str = "en"
     output_dir: Path = Path("output")
     whisper_model: str = "base"
+    device: str = "auto"
+    compute_type: str = "auto"
     tts_engine: str = "edge"
     voice: Optional[str] = None
     prefer_gtts: bool = False
@@ -81,6 +83,8 @@ def run_dubbing_pipeline(
             model_name=options.whisper_model,
             task=whisper_task,
             batch_size=options.whisper_batch_size,
+            device=options.device,
+            compute_type=options.compute_type,
             progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
 

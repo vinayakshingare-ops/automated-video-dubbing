@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 from typing import Callable, List, Optional, Tuple
+import ctranslate2
 from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 
@@ -86,45 +87,100 @@ def _coalesce_segments(
     return merged
 
 
+def _resolve_device_and_compute(
+    device: str = "auto",
+    compute_type: str = "auto",
+    model_name: str = "base",
+    batch_size: int = 16,
+) -> Tuple[str, str, int]:
+    """
+    Resolve optimal device, compute_type, and safe batch_size.
+    Uses NVIDIA CUDA (int8_float16) when available for maximum speed on 4GB+ GPUs.
+    """
+    has_cuda = False
+    try:
+        has_cuda = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        has_cuda = False
+
+    resolved_device = "cuda" if (device == "auto" and has_cuda) else ("cpu" if device == "auto" else device)
+
+    if compute_type == "auto":
+        resolved_compute = "int8_float16" if resolved_device == "cuda" else "int8"
+    else:
+        resolved_compute = compute_type
+
+    # Keep batch size VRAM-safe for 4GB GPUs (e.g., GTX 1650) on larger models
+    safe_batch = batch_size
+    if resolved_device == "cuda" and model_name in ("medium", "large-v3"):
+        safe_batch = min(batch_size, 8)
+
+    return resolved_device, resolved_compute, safe_batch
+
+
 def transcribe_audio(
     audio_path: Path,
     model_name: str = "base",
     task: str = "transcribe",
     batch_size: int = 16,
-    compute_type: str = "int8",
+    device: str = "auto",
+    compute_type: str = "auto",
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, List[TranscriptSegment]]:
     """
-    Transcribe audio using faster-whisper's BatchedInferencePipeline (4-8x faster
-    than standard Whisper) with VAD filtering and sentence coalescing.
+    Transcribe audio using faster-whisper's BatchedInferencePipeline.
+    Automatically uses NVIDIA CUDA GPU when available, with CPU int8 fallback.
     """
     cpu_threads = max(1, (os.cpu_count() or 4))
+    resolved_device, resolved_compute, safe_batch = _resolve_device_and_compute(
+        device=device,
+        compute_type=compute_type,
+        model_name=model_name,
+        batch_size=batch_size,
+    )
+
     if progress_cb:
         progress_cb(
-            f"Loading faster-whisper ({model_name}/{compute_type}, {cpu_threads} CPU threads)..."
+            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute})..."
         )
 
-    model = WhisperModel(
-        model_name,
-        device="auto",
-        compute_type=compute_type,
-        cpu_threads=cpu_threads,
-    )
-    batched_model = BatchedInferencePipeline(model=model)
-
-    if progress_cb:
-        progress_cb(f"Running batched VAD transcription (batch_size={batch_size})...")
-
-    segments_iter, info = batched_model.transcribe(
-        str(audio_path),
-        task=task,
-        batch_size=batch_size,
-        beam_size=1,
-        vad_filter=True,
-    )
+    try:
+        model = WhisperModel(
+            model_name,
+            device=resolved_device,
+            compute_type=resolved_compute,
+            cpu_threads=cpu_threads,
+        )
+        batched_model = BatchedInferencePipeline(model=model)
+        if progress_cb:
+            progress_cb(f"Running GPU/CPU batched VAD transcription (batch_size={safe_batch})...")
+        segments_iter, info = batched_model.transcribe(
+            str(audio_path),
+            task=task,
+            batch_size=safe_batch,
+            beam_size=1,
+            vad_filter=True,
+        )
+        raw_segments_data = list(segments_iter)
+    except Exception as exc:
+        if resolved_device == "cuda":
+            if progress_cb:
+                progress_cb(f"CUDA fallback to CPU int8 ({exc})")
+            model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
+            batched_model = BatchedInferencePipeline(model=model)
+            segments_iter, info = batched_model.transcribe(
+                str(audio_path),
+                task=task,
+                batch_size=batch_size,
+                beam_size=1,
+                vad_filter=True,
+            )
+            raw_segments_data = list(segments_iter)
+        else:
+            raise
 
     raw_segments: List[TranscriptSegment] = []
-    for idx, seg in enumerate(segments_iter):
+    for idx, seg in enumerate(raw_segments_data):
         text = (seg.text or "").strip()
         if not text:
             continue

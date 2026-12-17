@@ -32,7 +32,7 @@ class JobManager extends EventEmitter {
     this.jobs = new Map();
   }
 
-  createJob({ url, targetLang = "en", whisperModel = "base", useGtts = false, voice = "" }) {
+  createJob({ url, targetLang = "en", whisperModel = "base", device = "auto", useGtts = false, voice = "" }) {
     const id = uuidv4();
     const outputDir = path.resolve(process.env.OUTPUT_DIR || DEFAULT_OUTPUT_DIR, id);
     fs.mkdirSync(outputDir, { recursive: true });
@@ -42,6 +42,7 @@ class JobManager extends EventEmitter {
       url,
       targetLang,
       whisperModel,
+      device,
       status: "queued",
       step: "queued",
       percent: 0,
@@ -78,6 +79,8 @@ class JobManager extends EventEmitter {
       job.targetLang,
       "--whisper-model",
       job.whisperModel,
+      "--device",
+      job.device || "auto",
       "--output-dir",
       outputDir,
       "--non-interactive",

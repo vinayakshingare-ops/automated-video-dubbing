@@ -25,13 +25,14 @@ class TTSEngine(ABC):
         out_path: Path,
         voice_override: Optional[str] = None,
         rate: str = "+0%",
+        pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
         """Synthesize `text` to an audio file at `out_path`."""
 
 
 class EdgeTTSEngine(TTSEngine):
-    """Microsoft Edge Neural TTS engine with async exponential-backoff retries."""
+    """Microsoft Edge Neural TTS engine with rate/pitch control and retries."""
 
     name = "edge"
 
@@ -42,13 +43,16 @@ class EdgeTTSEngine(TTSEngine):
         out_path: Path,
         voice_override: Optional[str] = None,
         rate: str = "+0%",
+        pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
         voice = voice_override or lang_config.default_voice
         last_err: Optional[Exception] = None
         for attempt in range(retries):
             try:
-                communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+                communicate = edge_tts.Communicate(
+                    text=text, voice=voice, rate=rate, pitch=pitch
+                )
                 await communicate.save(str(out_path))
                 if out_path.exists() and out_path.stat().st_size > 0:
                     return
@@ -86,6 +90,7 @@ class GTTSEngine(TTSEngine):
         out_path: Path,
         voice_override: Optional[str] = None,
         rate: str = "+0%",
+        pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
         await asyncio.to_thread(
@@ -124,7 +129,13 @@ class KokoroTTSEngine(TTSEngine):
     def _synthesize_sync(cls, text: str, voice: str, out_path: Path, rate: str) -> None:
         import soundfile as sf
 
-        kokoro_voice = voice if (voice.startswith(("af_", "am_", "bf_", "bm_"))) else "am_adam"
+        if voice.startswith(("af_", "am_", "bf_", "bm_")):
+            kokoro_voice = voice
+        elif any(f in voice for f in ("Neerja", "Jenny", "Aria")):
+            kokoro_voice = "af_heart"
+        else:
+            kokoro_voice = "am_adam"
+
         speed = 1.0
         if rate.startswith("+") and rate.endswith("%"):
             try:
@@ -144,6 +155,7 @@ class KokoroTTSEngine(TTSEngine):
         out_path: Path,
         voice_override: Optional[str] = None,
         rate: str = "+0%",
+        pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
         voice = voice_override or "am_adam"

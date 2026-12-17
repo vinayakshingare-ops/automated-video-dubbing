@@ -31,6 +31,8 @@ class DubbingOptions:
     compute_type: str = "auto"
     tts_engine: str = "edge"
     voice: Optional[str] = None
+    tts_rate: str = "+2%"
+    tts_pitch: str = "+1Hz"
     multi_speaker: bool = True
     speaker_voices: Optional[str] = None
     preserve_bg_music: bool = False
@@ -197,6 +199,8 @@ def run_dubbing_pipeline(
             voice_override=options.voice,
             speaker_ids=speaker_ids,
             speaker_profiles=speaker_profiles,
+            tts_rate=options.tts_rate,
+            tts_pitch=options.tts_pitch,
             prefer_gtts=options.prefer_gtts,
             concurrency=max(8, options.workers * 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),

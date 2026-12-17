@@ -13,9 +13,14 @@ const DEVICE_OPTIONS = [
   { id: "cpu", label: "CPU (int8)" },
 ];
 
+const TTS_ENGINE_OPTIONS = [
+  { id: "edge", label: "Edge-TTS (Expressive Neural · Online)" },
+  { id: "kokoro", label: "Kokoro-ONNX (82M Humanized · Offline)" },
+];
+
 const VOICE_OPTIONS = [
-  { id: "en-IN-PrabhatNeural", label: "Prabhat (Indian English Male - Best for Hindi)" },
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual (US English Male)" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual (Expressive Male · Default)" },
+  { id: "en-IN-PrabhatNeural", label: "Prabhat (Indian English Male)" },
   { id: "en-US-GuyNeural", label: "Guy (US English Male)" },
   { id: "en-IN-NeerjaNeural", label: "Neerja (Indian English Female)" },
   { id: "en-US-JennyNeural", label: "Jenny (US English Female)" },
@@ -36,7 +41,8 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
   const [file, setFile] = useState(null);
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("small");
-  const [voice, setVoice] = useState("en-IN-PrabhatNeural");
+  const [ttsEngine, setTtsEngine] = useState("edge");
+  const [voice, setVoice] = useState("en-US-AndrewMultilingualNeural");
   const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
   const [cookiesFromBrowser, setCookiesFromBrowser] = useState("");
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);
@@ -46,11 +52,11 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
     e.preventDefault();
     if (sourceMode === "file") {
       if (!file) return;
-      onSubmit({ file, targetLang, whisperModel, voice, device, preserveBgMusic, useGtts });
+      onSubmit({ file, targetLang, whisperModel, ttsEngine, voice, device, preserveBgMusic, useGtts });
       return;
     }
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, voice, device, cookiesFromBrowser, preserveBgMusic, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, ttsEngine, voice, device, cookiesFromBrowser, preserveBgMusic, useGtts });
   };
 
   return (
@@ -153,6 +159,22 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
         </div>
 
         <div>
+          <label htmlFor="tts-engine">TTS Voice Engine</label>
+          <select
+            id="tts-engine"
+            value={ttsEngine}
+            onChange={(e) => setTtsEngine(e.target.value)}
+            disabled={disabled}
+          >
+            {TTS_ENGINE_OPTIONS.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
           <label htmlFor="narrator-voice">Narrator Voice</label>
           <select
             id="narrator-voice"
@@ -168,7 +190,7 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
           </select>
         </div>
 
-        <div>
+        <div className="full-width">
           <label htmlFor="compute-device">Compute Device (GPU / CPU)</label>
           <select
             id="compute-device"

@@ -24,7 +24,7 @@ ENGLISH_VOICE_PRESETS = {
 }
 
 SUPPORTED_LANGUAGES: Dict[str, LanguageConfig] = {
-    "en": LanguageConfig("en", "English", "en-IN-PrabhatNeural", "en-IN-NeerjaNeural", "en"),
+    "en": LanguageConfig("en", "English", "en-US-AndrewMultilingualNeural", "en-IN-NeerjaNeural", "en"),
     "es": LanguageConfig("es", "Spanish", "es-ES-AlvaroNeural", "es-ES-ElviraNeural", "es"),
     "fr": LanguageConfig("fr", "French", "fr-FR-HenriNeural", "fr-FR-DeniseNeural", "fr"),
     "de": LanguageConfig("de", "German", "de-DE-ConradNeural", "de-DE-KatjaNeural", "de"),

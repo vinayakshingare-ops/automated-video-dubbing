@@ -41,7 +41,7 @@ router.get("/jobs", (_req, res) => {
 });
 
 router.post("/jobs", (req, res) => {
-  const { url, targetLang = "en", whisperModel = "small", device = "auto", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" } = req.body || {};
+  const { url, targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+2%", ttsPitch = "+1Hz", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" } = req.body || {};
 
   if (!url || typeof url !== "string" || !YOUTUBE_URL_REGEX.test(url.trim())) {
     return res.status(400).json({ error: "Please provide a valid YouTube URL." });
@@ -52,6 +52,9 @@ router.post("/jobs", (req, res) => {
     targetLang: String(targetLang).trim() || "en",
     whisperModel: String(whisperModel).trim() || "small",
     device: String(device || "auto").trim(),
+    ttsEngine: String(ttsEngine || "edge").trim(),
+    ttsRate: String(ttsRate || "+2%").trim(),
+    ttsPitch: String(ttsPitch || "+1Hz").trim(),
     cookiesFromBrowser: String(cookiesFromBrowser || "").trim(),
     preserveBgMusic: Boolean(preserveBgMusic),
     useGtts: Boolean(useGtts),
@@ -65,7 +68,7 @@ router.post("/jobs/upload", upload.single("video"), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: "Please select a video file to upload." });
   }
-  const { targetLang = "en", whisperModel = "small", device = "auto", preserveBgMusic = "false", useGtts = "false", voice = "" } = req.body || {};
+  const { targetLang = "en", whisperModel = "small", device = "auto", ttsEngine = "edge", ttsRate = "+2%", ttsPitch = "+1Hz", preserveBgMusic = "false", useGtts = "false", voice = "" } = req.body || {};
   const ext = path.extname(req.file.originalname) || ".mp4";
   const targetPath = `${req.file.path}${ext}`;
   fs.renameSync(req.file.path, targetPath);
@@ -75,6 +78,9 @@ router.post("/jobs/upload", upload.single("video"), (req, res) => {
     targetLang: String(targetLang).trim() || "en",
     whisperModel: String(whisperModel).trim() || "small",
     device: String(device || "auto").trim(),
+    ttsEngine: String(ttsEngine || "edge").trim(),
+    ttsRate: String(ttsRate || "+2%").trim(),
+    ttsPitch: String(ttsPitch || "+1Hz").trim(),
     preserveBgMusic: preserveBgMusic === "true" || preserveBgMusic === true,
     useGtts: useGtts === "true" || useGtts === true,
     voice: String(voice || "").trim(),

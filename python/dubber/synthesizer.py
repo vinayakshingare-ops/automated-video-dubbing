@@ -62,6 +62,8 @@ async def _synthesize_all_async(
     speaker_ids: List[str],
     speaker_profiles: Dict[str, SpeakerProfile],
     default_voice: str,
+    tts_rate: str,
+    tts_pitch: str,
     concurrency: int,
     progress_cb: Optional[Callable[[str], None]],
 ) -> List[SynthesizedSegment]:
@@ -92,6 +94,8 @@ async def _synthesize_all_async(
                     lang_config=lang_config,
                     out_path=out_path,
                     voice_override=seg_voice,
+                    rate=tts_rate,
+                    pitch=tts_pitch,
                 )
                 engine_used = f"{primary_engine.name} ({seg_voice})"
             except Exception as primary_err:
@@ -152,6 +156,7 @@ async def _synthesize_all_async(
                             out_path=out_path,
                             voice_override=seg_voice,
                             rate=f"+{needed_pct}%",
+                            pitch=tts_pitch,
                         )
                         duration = await asyncio.to_thread(_measure_duration, out_path)
                     except Exception:
@@ -187,6 +192,8 @@ def synthesize_segments(
     voice_override: Optional[str] = None,
     speaker_ids: Optional[List[str]] = None,
     speaker_profiles: Optional[Dict[str, SpeakerProfile]] = None,
+    tts_rate: str = "+2%",
+    tts_pitch: str = "+1Hz",
     prefer_gtts: bool = False,
     concurrency: int = 8,
     progress_cb: Optional[Callable[[str], None]] = None,
@@ -212,6 +219,8 @@ def synthesize_segments(
             speaker_ids=speaker_ids or ["speaker_0"] * len(deduped_segments),
             speaker_profiles=speaker_profiles or {},
             default_voice=default_voice,
+            tts_rate=tts_rate,
+            tts_pitch=tts_pitch,
             concurrency=concurrency,
             progress_cb=progress_cb,
         )

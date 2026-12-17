@@ -61,6 +61,8 @@ def parse_args() -> argparse.Namespace:
         help="Pluggable TTS engine to use (default: edge)",
     )
     parser.add_argument("--voice", type=str, default=None, help="Optional TTS voice override")
+    parser.add_argument("--tts-rate", type=str, default="+2%", help="Edge-TTS speaking rate (e.g. '+2%%', '+10%%')")
+    parser.add_argument("--tts-pitch", type=str, default="+1Hz", help="Edge-TTS pitch adjustment (e.g. '+1Hz', '-2Hz')")
     parser.add_argument(
         "--no-multi-speaker",
         action="store_true",
@@ -166,6 +168,8 @@ def main() -> int:
         compute_type=args.compute_type,
         tts_engine=args.tts_engine,
         voice=args.voice,
+        tts_rate=args.tts_rate,
+        tts_pitch=args.tts_pitch,
         multi_speaker=not args.no_multi_speaker,
         speaker_voices=args.speaker_voices,
         preserve_bg_music=args.preserve_bg_music,

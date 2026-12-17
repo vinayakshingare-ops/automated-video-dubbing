@@ -1,19 +1,16 @@
-"""Parallel multi-speaker speech synthesis with OpenVoice V2 voice cloning & fallback."""
+"""Parallel multi-speaker speech synthesis with pronunciation correction."""
 
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from pydub import AudioSegment
 from .config import LanguageConfig
 from .pronunciation_dictionary import apply_pronunciation_corrections
 from .speaker_detection import SpeakerProfile
 from .translator import TranslatedSegment
 from .tts_engines import TTSEngine, TTSRegistry
-
-if TYPE_CHECKING:
-    from .voice_cloning import VoiceCloner
 
 
 @dataclass
@@ -64,7 +61,6 @@ async def _synthesize_all_async(
     speaker_ids: List[str],
     speaker_profiles: Dict[str, SpeakerProfile],
     default_voice: str,
-    voice_cloner: Optional["VoiceCloner"],
     concurrency: int,
     progress_cb: Optional[Callable[[str], None]],
 ) -> List[SynthesizedSegment]:
@@ -85,8 +81,7 @@ async def _synthesize_all_async(
         seg_voice = profile.voice if profile else default_voice
         tts_text = apply_pronunciation_corrections(raw_text, voice=seg_voice)
 
-        base_path = tts_dir / f"seg_{seg.index:04d}_base.mp3"
-        final_path = base_path
+        out_path = tts_dir / f"seg_{seg.index:04d}.mp3"
         engine_used = ""
 
         async with semaphore:
@@ -94,7 +89,7 @@ async def _synthesize_all_async(
                 await primary_engine.synthesize(
                     text=tts_text,
                     lang_config=lang_config,
-                    out_path=base_path,
+                    out_path=out_path,
                     voice_override=seg_voice,
                 )
                 engine_used = f"{primary_engine.name} ({seg_voice})"
@@ -104,7 +99,7 @@ async def _synthesize_all_async(
                         await fallback_engine.synthesize(
                             text=tts_text,
                             lang_config=lang_config,
-                            out_path=base_path,
+                            out_path=out_path,
                             voice_override=seg_voice,
                         )
                         engine_used = f"fallback:{fallback_engine.name} (lang={lang_config.gtts_lang})"
@@ -119,8 +114,8 @@ async def _synthesize_all_async(
                         flush=True,
                     )
 
-            if engine_used and base_path.exists() and base_path.stat().st_size > 0:
-                duration = await asyncio.to_thread(_measure_duration, base_path)
+            if engine_used and out_path.exists() and out_path.stat().st_size > 0:
+                duration = await asyncio.to_thread(_measure_duration, out_path)
                 next_start = segments[pos + 1].start if pos + 1 < total else seg.end
                 slot_dur = max(0.5, next_start - seg.start)
                 if (
@@ -133,49 +128,20 @@ async def _synthesize_all_async(
                         await primary_engine.synthesize(
                             text=tts_text,
                             lang_config=lang_config,
-                            out_path=base_path,
+                            out_path=out_path,
                             voice_override=seg_voice,
                             rate=f"+{needed_pct}%",
                         )
-                        duration = await asyncio.to_thread(_measure_duration, base_path)
+                        duration = await asyncio.to_thread(_measure_duration, out_path)
                     except Exception:
                         pass
-
-                # Cross-lingual voice cloning via OpenVoice V2 (with clean fallback to base TTS)
-                if voice_cloner is not None and profile is not None and profile.reference_wav is not None:
-                    cloned_wav = tts_dir / f"seg_{seg.index:04d}_cloned.wav"
-                    clone_ok = False
-                    last_clone_err: Optional[Exception] = None
-                    for attempt in range(2):
-                        try:
-                            await asyncio.to_thread(
-                                voice_cloner.clone_voice,
-                                base_path,
-                                spk_id,
-                                seg_voice,
-                                cloned_wav,
-                            )
-                            if cloned_wav.exists() and cloned_wav.stat().st_size > 0:
-                                final_path = cloned_wav
-                                duration = await asyncio.to_thread(_measure_duration, final_path)
-                                engine_used = f"openvoice-v2 ({spk_id} <- {seg_voice})"
-                                clone_ok = True
-                                break
-                        except Exception as exc:
-                            last_clone_err = exc
-                    if not clone_ok:
-                        print(
-                            f"[warn] Seg {seg.index:04d} [{spk_id}] voice cloning failed ({last_clone_err}); using fallback {engine_used}",
-                            flush=True,
-                        )
-                        engine_used = f"clone-fallback:{engine_used}"
 
                 print(f"[tts] Seg {seg.index:04d} [{spk_id}] -> {engine_used}", flush=True)
                 results[pos] = SynthesizedSegment(
                     index=seg.index,
                     start=seg.start,
                     end=seg.end,
-                    audio_path=final_path,
+                    audio_path=out_path,
                     duration=duration,
                     text=tts_text,
                     engine_used=engine_used,
@@ -200,14 +166,13 @@ def synthesize_segments(
     voice_override: Optional[str] = None,
     speaker_ids: Optional[List[str]] = None,
     speaker_profiles: Optional[Dict[str, SpeakerProfile]] = None,
-    voice_cloner: Optional["VoiceCloner"] = None,
     prefer_gtts: bool = False,
     concurrency: int = 8,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[SynthesizedSegment]:
     """
-    Synthesize translated segments in parallel with speaker-specific voices,
-    pronunciation corrections, and optional OpenVoice V2 cross-lingual cloning.
+    Synthesize translated segments in parallel with speaker-specific voices and
+    pronunciation corrections.
     """
     tts_dir.mkdir(parents=True, exist_ok=True)
     deduped_segments = _deduplicate_for_tts(segments)
@@ -226,7 +191,6 @@ def synthesize_segments(
             speaker_ids=speaker_ids or ["speaker_0"] * len(deduped_segments),
             speaker_profiles=speaker_profiles or {},
             default_voice=default_voice,
-            voice_cloner=voice_cloner,
             concurrency=concurrency,
             progress_cb=progress_cb,
         )

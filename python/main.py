@@ -72,17 +72,6 @@ def parse_args() -> argparse.Namespace:
         help="Manual speaker-to-voice map, e.g. 'speaker_0=en-IN-PrabhatNeural,speaker_1=en-IN-NeerjaNeural'",
     )
     parser.add_argument(
-        "--no-voice-cloning",
-        action="store_true",
-        help="Disable OpenVoice V2 cross-lingual voice cloning and use base Edge-TTS voices only",
-    )
-    parser.add_argument(
-        "--cloning-tau",
-        type=float,
-        default=0.35,
-        help="OpenVoice V2 tone-color transfer strength tau (0.1 to 0.7, default: 0.35)",
-    )
-    parser.add_argument(
         "--preserve-bg-music",
         action="store_true",
         help="Attenuate original speech and sidechain-duck background ambience under English dub",
@@ -164,8 +153,6 @@ def main() -> int:
         voice=args.voice,
         multi_speaker=not args.no_multi_speaker,
         speaker_voices=args.speaker_voices,
-        voice_cloning=not args.no_voice_cloning,
-        cloning_tau=args.cloning_tau,
         preserve_bg_music=args.preserve_bg_music,
         prefer_gtts=args.gtts,
         use_whisper_translate=args.whisper_translate,

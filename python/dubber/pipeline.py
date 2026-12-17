@@ -12,11 +12,10 @@ from typing import Callable, Optional
 from .config import LanguageConfig, resolve_language
 from .downloader import download_youtube_video
 from .mixer import build_aligned_audio_track, merge_audio_with_video
-from .speaker_detection import detect_speakers, extract_speaker_references, parse_speaker_voice_overrides
+from .speaker_detection import detect_speakers, parse_speaker_voice_overrides
 from .synthesizer import synthesize_segments
 from .transcriber import extract_audio_wav, transcribe_audio
 from .translator import translate_segments
-from .voice_cloning import VoiceCloner
 
 
 @dataclass
@@ -32,8 +31,6 @@ class DubbingOptions:
     voice: Optional[str] = None
     multi_speaker: bool = True
     speaker_voices: Optional[str] = None
-    voice_cloning: bool = True
-    cloning_tau: float = 0.35
     preserve_bg_music: bool = False
     prefer_gtts: bool = False
     use_whisper_translate: bool = False
@@ -117,15 +114,8 @@ def run_dubbing_pipeline(
             voice_overrides=voice_overrides,
             enabled=options.multi_speaker,
         )
-        ref_wavs = extract_speaker_references(
-            wav_path=wav_path,
-            segments=segments,
-            speaker_ids=speaker_ids,
-            profiles=speaker_profiles,
-            refs_dir=work_dir / "speaker_refs",
-        )
         spk_summary = ", ".join(
-            f"{p.speaker_id}({p.gender}/{p.median_f0_hz:.0f}Hz->{p.voice}, ref={'ok' if p.reference_wav else 'none'})"
+            f"{p.speaker_id}({p.gender}/{p.median_f0_hz:.0f}Hz->{p.voice})"
             for p in speaker_profiles.values()
         )
         emit(
@@ -147,24 +137,13 @@ def run_dubbing_pipeline(
         )
         emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
 
-        # [5/7] Generating speaker-cloned English voice with pronunciation correction
+        # [5/7] Generating speaker-matched English voice with pronunciation correction
         t0 = time.perf_counter()
         engine_name = "gtts" if options.prefer_gtts else options.tts_engine
-        voice_cloner: Optional[VoiceCloner] = None
-        if options.voice_cloning and ref_wavs:
-            try:
-                emit("synthesize", 68, f"[5/7] Initializing OpenVoice V2 voice cloner for {len(ref_wavs)} speaker(s)...")
-                voice_cloner = VoiceCloner(device=options.device, tau=options.cloning_tau)
-                for spk_id, ref_path in ref_wavs.items():
-                    voice_cloner.register_speaker_reference(spk_id, ref_path)
-            except Exception as clone_init_err:
-                emit("synthesize", 69, f"[5/7] OpenVoice V2 unavailable ({clone_init_err}); falling back to base {engine_name} TTS")
-                voice_cloner = None
-
         emit(
             "synthesize",
             70,
-            f"[5/7] Generating {lang_config.name} speech (tts={engine_name}, cloning={'on' if voice_cloner else 'off'})...",
+            f"[5/7] Generating {lang_config.name} speech (tts={engine_name}, multi_speaker={options.multi_speaker})...",
         )
         synthesized = synthesize_segments(
             segments=translated_segments,
@@ -174,12 +153,11 @@ def run_dubbing_pipeline(
             voice_override=options.voice,
             speaker_ids=speaker_ids,
             speaker_profiles=speaker_profiles,
-            voice_cloner=voice_cloner,
             prefer_gtts=options.prefer_gtts,
             concurrency=max(8, options.workers * 2),
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
-        fallback_count = sum(1 for s in synthesized if "fallback:" in s.engine_used)
+        fallback_count = sum(1 for s in synthesized if s.engine_used.startswith("fallback:"))
         emit(
             "synthesize",
             85,

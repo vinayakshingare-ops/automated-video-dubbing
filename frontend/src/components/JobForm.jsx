@@ -18,14 +18,13 @@ export default function JobForm({ languages, onSubmit, disabled }) {
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("base");
   const [device, setDevice] = useState("auto");
-  const [voiceCloning, setVoiceCloning] = useState(true);
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);
   const [useGtts, setUseGtts] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, device, voiceCloning, preserveBgMusic, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, device, preserveBgMusic, useGtts });
   };
 
   return (
@@ -93,15 +92,6 @@ export default function JobForm({ languages, onSubmit, disabled }) {
         </div>
 
         <div className="full-width">
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={voiceCloning}
-              onChange={(e) => setVoiceCloning(e.target.checked)}
-              disabled={disabled}
-            />
-            Preserve original speaker voice identity (OpenVoice V2 cross-lingual cloning)
-          </label>
           <label className="checkbox-row">
             <input
               type="checkbox"

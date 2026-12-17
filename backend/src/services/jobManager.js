@@ -32,7 +32,7 @@ class JobManager extends EventEmitter {
     this.jobs = new Map();
   }
 
-  createJob({ url, targetLang = "en", whisperModel = "base", device = "auto", voiceCloning = true, preserveBgMusic = false, useGtts = false, voice = "" }) {
+  createJob({ url, targetLang = "en", whisperModel = "base", device = "auto", preserveBgMusic = false, useGtts = false, voice = "" }) {
     const id = uuidv4();
     const outputDir = path.resolve(process.env.OUTPUT_DIR || DEFAULT_OUTPUT_DIR, id);
     fs.mkdirSync(outputDir, { recursive: true });
@@ -43,7 +43,6 @@ class JobManager extends EventEmitter {
       targetLang,
       whisperModel,
       device,
-      voiceCloning,
       preserveBgMusic,
       status: "queued",
       step: "queued",
@@ -57,7 +56,7 @@ class JobManager extends EventEmitter {
     };
 
     this.jobs.set(id, job);
-    this.#spawnPythonWorker(job, outputDir, { useGtts, voice, voiceCloning, preserveBgMusic });
+    this.#spawnPythonWorker(job, outputDir, { useGtts, voice, preserveBgMusic });
     return job;
   }
 
@@ -71,7 +70,7 @@ class JobManager extends EventEmitter {
     );
   }
 
-  #spawnPythonWorker(job, outputDir, { useGtts, voice, voiceCloning, preserveBgMusic }) {
+  #spawnPythonWorker(job, outputDir, { useGtts, voice, preserveBgMusic }) {
     const pythonBin = process.env.PYTHON_BIN || "python";
     const args = [
       PYTHON_SCRIPT,
@@ -91,7 +90,6 @@ class JobManager extends EventEmitter {
 
     if (useGtts) args.push("--gtts");
     if (voice) args.push("--voice", voice);
-    if (voiceCloning === false) args.push("--no-voice-cloning");
     if (preserveBgMusic) args.push("--preserve-bg-music");
 
     job.status = "processing";

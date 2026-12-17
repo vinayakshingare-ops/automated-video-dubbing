@@ -1,6 +1,7 @@
-"""YouTube video & audio downloader powered by yt-dlp."""
+"""YouTube video & audio downloader powered by yt-dlp with Node.js EJS challenge solver."""
 
 from pathlib import Path
+import shutil
 from typing import Callable, Dict, Optional
 import yt_dlp
 
@@ -13,10 +14,8 @@ def download_youtube_video(
     """
     Download the best MP4 video+audio stream from YouTube using yt-dlp.
 
-    Returns a dictionary containing:
-        - video_path: Path to the downloaded MP4 file
-        - title: Video title
-        - duration: Video duration in seconds (float/int)
+    Automatically enables Node.js EJS challenge solving when Node is on PATH
+    to prevent YouTube HTTP 403 Forbidden errors on n-challenge protected streams.
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     output_template = str(work_dir / "source_video.%(ext)s")
@@ -34,14 +33,19 @@ def download_youtube_video(
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "retries": 5,
+        "fragment_retries": 5,
         "progress_hooks": [_hook],
     }
+
+    if shutil.which("node"):
+        ydl_opts["js_runtimes"] = {"node": {}}
+        ydl_opts["remote_components"] = ["ejs:github"]
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
         downloaded_path = ydl.prepare_filename(info)
 
-        # Ensure extension reflects merged mp4 if yt-dlp merged streams
         mp4_candidate = Path(downloaded_path).with_suffix(".mp4")
         final_path = mp4_candidate if mp4_candidate.exists() else Path(downloaded_path)
 

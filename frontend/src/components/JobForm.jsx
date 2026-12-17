@@ -13,11 +13,11 @@ const DEVICE_OPTIONS = [
   { id: "cpu", label: "CPU (int8)" },
 ];
 
-export default function JobForm({ languages, onSubmit, disabled }) {
+export default function JobForm({ languages, gpuAvailable = true, onSubmit, disabled }) {
   const [url, setUrl] = useState("");
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("base");
-  const [device, setDevice] = useState("auto");
+  const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);
   const [useGtts, setUseGtts] = useState(false);
 

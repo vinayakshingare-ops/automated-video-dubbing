@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import express from "express";
 import fs from "node:fs";
 import { jobManager, SUPPORTED_LANGUAGES } from "../services/jobManager.js";
@@ -5,6 +6,26 @@ import { jobManager, SUPPORTED_LANGUAGES } from "../services/jobManager.js";
 const router = express.Router();
 
 const YOUTUBE_URL_REGEX = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\/.+/i;
+
+router.get("/gpu", (_req, res) => {
+  execFile(
+    "nvidia-smi",
+    ["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+    { timeout: 3000 },
+    (err, stdout) => {
+      if (err || !stdout.trim()) {
+        return res.json({ available: false, name: "CPU only" });
+      }
+      const [name, total, free] = stdout.trim().split(/\r?\n/)[0].split(",").map((s) => s.trim());
+      return res.json({
+        available: true,
+        name,
+        vramTotalMb: Number(total) || 0,
+        vramFreeMb: Number(free) || 0,
+      });
+    }
+  );
+});
 
 router.get("/languages", (_req, res) => {
   res.json({ languages: SUPPORTED_LANGUAGES });

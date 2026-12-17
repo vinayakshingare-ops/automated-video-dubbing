@@ -14,6 +14,7 @@ const FALLBACK_LANGUAGES = [
 
 export default function App() {
   const [languages, setLanguages] = useState(FALLBACK_LANGUAGES);
+  const [gpuInfo, setGpuInfo] = useState(null);
   const [activeJob, setActiveJob] = useState(null);
   const [submitError, setSubmitError] = useState("");
 
@@ -22,6 +23,13 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.languages?.length) setLanguages(data.languages);
+      })
+      .catch(() => {});
+
+    fetch("/api/gpu")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setGpuInfo(data);
       })
       .catch(() => {});
   }, []);
@@ -88,9 +96,16 @@ export default function App() {
       <header className="header">
         <h1>Automated Video Dubbing Studio</h1>
         <p>YouTube URL → Whisper Transcription → Dynamic Translation → Edge-TTS → Time-Aligned MP4</p>
+        {gpuInfo && (
+          <p style={{ marginTop: "0.5rem", fontSize: "0.85rem", color: gpuInfo.available ? "#4ade80" : "#94a3b8" }}>
+            {gpuInfo.available
+              ? `GPU Connected: ${gpuInfo.name} (${gpuInfo.vramTotalMb} MB VRAM · CUDA)`
+              : "Compute: CPU Mode"}
+          </p>
+        )}
       </header>
 
-      <JobForm languages={languages} onSubmit={handleStartJob} disabled={isRunning} />
+      <JobForm languages={languages} gpuAvailable={Boolean(gpuInfo?.available)} onSubmit={handleStartJob} disabled={isRunning} />
 
       {submitError && <div className="error-banner">{submitError}</div>}
 

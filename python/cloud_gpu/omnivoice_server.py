@@ -9,8 +9,9 @@ Quickstart on Google Colab / Cloud GPU (8GB+ VRAM):
 
 import io
 import os
+import traceback
 from fastapi import FastAPI
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 import soundfile as sf
 import torch
@@ -46,15 +47,25 @@ def health():
 
 @app.post("/synthesize")
 def synthesize(req: SynthesizeRequest):
-    instruct = _VOICE_INSTRUCT_MAP.get(req.voice, req.voice)
-    audio = _model.generate(
-        text=req.text,
-        instruct=instruct,
-    )
-    wav = audio[0].squeeze(0).detach().cpu().numpy()
-    buf = io.BytesIO()
-    sf.write(buf, wav, 24000, format="WAV")
-    return Response(content=buf.getvalue(), media_type="audio/wav")
+    try:
+        instruct = _VOICE_INSTRUCT_MAP.get(req.voice, req.voice)
+        audio = _model.generate(
+            text=req.text,
+            instruct=instruct,
+        )
+        first = audio[0] if isinstance(audio, (list, tuple)) else audio
+        if hasattr(first, "detach"):
+            wav = first.squeeze(0).detach().cpu().float().numpy()
+        else:
+            wav = first
+        buf = io.BytesIO()
+        sf.write(buf, wav, 24000, format="WAV")
+        return Response(content=buf.getvalue(), media_type="audio/wav")
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(exc), "traceback": traceback.format_exc()},
+        )
 
 
 if __name__ == "__main__":

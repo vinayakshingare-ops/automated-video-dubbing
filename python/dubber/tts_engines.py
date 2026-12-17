@@ -193,6 +193,51 @@ class OmniVoiceTTSEngine(TTSEngine):
                 cls._local_model = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map=device_map)
             return cls._local_model
 
+    _doh_cache: Dict[str, str] = {}
+
+    @classmethod
+    def _post_with_doh_fallback(cls, cloud_url: str, payload: Dict[str, str]):
+        import socket
+        from urllib.parse import urlparse
+        import requests
+
+        endpoint = f"{cloud_url}/synthesize"
+        try:
+            return requests.post(endpoint, json=payload, timeout=60)
+        except requests.exceptions.ConnectionError:
+            parsed = urlparse(cloud_url)
+            host = parsed.hostname
+            if not host:
+                raise
+            ip = cls._doh_cache.get(host)
+            if not ip:
+                doh = requests.get(
+                    "https://1.1.1.1/dns-query",
+                    params={"name": host, "type": "A"},
+                    headers={"accept": "application/dns-json"},
+                    timeout=10,
+                )
+                doh.raise_for_status()
+                answers = [a["data"] for a in doh.json().get("Answer", []) if a.get("type") == 1]
+                if not answers:
+                    raise
+                ip = answers[0]
+                cls._doh_cache[host] = ip
+
+            orig_getaddrinfo = socket.getaddrinfo
+
+            def _patched_getaddrinfo(h, p, *args, **kwargs):
+                if h == host:
+                    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, p))]
+                return orig_getaddrinfo(h, p, *args, **kwargs)
+
+            with cls._lock:
+                socket.getaddrinfo = _patched_getaddrinfo
+                try:
+                    return requests.post(endpoint, json=payload, timeout=60)
+                finally:
+                    socket.getaddrinfo = orig_getaddrinfo
+
     @classmethod
     def _synthesize_sync(
         cls,
@@ -202,20 +247,18 @@ class OmniVoiceTTSEngine(TTSEngine):
         out_path: Path,
         rate: str,
     ) -> None:
-        import requests
         import soundfile as sf
 
         cloud_url = (os.environ.get("OMNIVOICE_CLOUD_URL") or "").strip().rstrip("/")
         if cloud_url:
-            resp = requests.post(
-                f"{cloud_url}/synthesize",
-                json={
+            resp = cls._post_with_doh_fallback(
+                cloud_url,
+                {
                     "text": text,
                     "language": lang_code or "en",
                     "voice": voice,
                     "rate": rate,
                 },
-                timeout=60,
             )
             resp.raise_for_status()
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,12 +267,13 @@ class OmniVoiceTTSEngine(TTSEngine):
 
         model = cls._get_local_model()
         with cls._lock:
-            audio_arr, sr = model.generate_voice_design(
+            audio = model.generate(
                 text=text,
-                language=lang_code or "en",
-                instruct=f"Clear, natural, expressive {voice or 'male'} narrator voice.",
+                instruct=voice or "male, young adult, moderate pitch, american accent",
             )
-        sf.write(str(out_path), audio_arr, sr)
+        first = audio[0] if isinstance(audio, (list, tuple)) else audio
+        wav = first.squeeze(0).detach().cpu().float().numpy() if hasattr(first, "detach") else first
+        sf.write(str(out_path), wav, 24000)
 
     async def synthesize(
         self,

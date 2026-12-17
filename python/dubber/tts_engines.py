@@ -117,10 +117,18 @@ class KokoroTTSEngine(TTSEngine):
                 voices_path = cache_dir / "voices-v1.0.bin"
 
                 base_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-                if not model_path.exists():
-                    urllib.request.urlretrieve(f"{base_url}/kokoro-v1.0.onnx", str(model_path))
-                if not voices_path.exists():
-                    urllib.request.urlretrieve(f"{base_url}/voices-v1.0.bin", str(voices_path))
+                for fname, dst in [("kokoro-v1.0.onnx", model_path), ("voices-v1.0.bin", voices_path)]:
+                    if not dst.exists() or dst.stat().st_size == 0:
+                        import requests
+
+                        tmp_dst = dst.with_suffix(dst.suffix + ".tmp")
+                        with requests.get(f"{base_url}/{fname}", stream=True, timeout=60) as resp:
+                            resp.raise_for_status()
+                            with open(tmp_dst, "wb") as fh:
+                                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                                    if chunk:
+                                        fh.write(chunk)
+                        tmp_dst.replace(dst)
 
                 cls._instance = Kokoro(str(model_path), str(voices_path))
             return cls._instance
@@ -134,7 +142,7 @@ class KokoroTTSEngine(TTSEngine):
         elif any(f in voice for f in ("Neerja", "Jenny", "Aria")):
             kokoro_voice = "af_heart"
         else:
-            kokoro_voice = "am_adam"
+            kokoro_voice = "am_michael"
 
         speed = 1.0
         if rate.startswith("+") and rate.endswith("%"):
@@ -158,7 +166,7 @@ class KokoroTTSEngine(TTSEngine):
         pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
-        voice = voice_override or "am_adam"
+        voice = voice_override or "am_michael"
         await asyncio.to_thread(self._synthesize_sync, text, voice, out_path, rate)
 
 

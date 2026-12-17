@@ -14,17 +14,19 @@ const DEVICE_OPTIONS = [
 ];
 
 const TTS_ENGINE_OPTIONS = [
+  { id: "kokoro", label: "Kokoro-ONNX (82M Studio Humanized · Offline Default)" },
   { id: "edge", label: "Edge-TTS (Expressive Neural · Online)" },
-  { id: "kokoro", label: "Kokoro-ONNX (82M Humanized · Offline)" },
 ];
 
 const VOICE_OPTIONS = [
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual (Expressive Male · Default)" },
-  { id: "en-IN-PrabhatNeural", label: "Prabhat (Indian English Male)" },
-  { id: "en-US-GuyNeural", label: "Guy (US English Male)" },
-  { id: "en-IN-NeerjaNeural", label: "Neerja (Indian English Female)" },
-  { id: "en-US-JennyNeural", label: "Jenny (US English Female)" },
-  { id: "", label: "Auto (Target Language Default)" },
+  { id: "am_michael", label: "Michael (Kokoro Studio Male · Natural Default)" },
+  { id: "am_fenrir", label: "Fenrir (Kokoro Deep Male)" },
+  { id: "bm_george", label: "George (Kokoro British Male)" },
+  { id: "af_heart", label: "Heart (Kokoro Warm Female)" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual (Edge-TTS Male)" },
+  { id: "en-IN-PrabhatNeural", label: "Prabhat (Edge-TTS Indian English Male)" },
+  { id: "en-IN-NeerjaNeural", label: "Neerja (Edge-TTS Indian English Female)" },
+  { id: "", label: "Auto (Engine Default)" },
 ];
 
 const BROWSER_COOKIE_OPTIONS = [
@@ -41,8 +43,8 @@ export default function JobForm({ languages, gpuAvailable = true, onSubmit, disa
   const [file, setFile] = useState(null);
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("small");
-  const [ttsEngine, setTtsEngine] = useState("edge");
-  const [voice, setVoice] = useState("en-US-AndrewMultilingualNeural");
+  const [ttsEngine, setTtsEngine] = useState("kokoro");
+  const [voice, setVoice] = useState("am_michael");
   const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
   const [cookiesFromBrowser, setCookiesFromBrowser] = useState("");
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);

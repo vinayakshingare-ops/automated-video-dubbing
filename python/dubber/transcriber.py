@@ -52,13 +52,15 @@ class TranscriptSegment:
 
 
 def extract_audio_wav(video_path: Path, output_wav: Path) -> Path:
-    """Extract 16kHz mono WAV audio from video for Whisper."""
+    """Extract 16kHz mono WAV audio with EBU R128 loudness normalization for Whisper."""
     cmd = [
         "ffmpeg",
         "-y",
         "-i",
         str(video_path),
         "-vn",
+        "-af",
+        "loudnorm=I=-16:TP=-1.5:LRA=11",
         "-acodec",
         "pcm_s16le",
         "-ar",

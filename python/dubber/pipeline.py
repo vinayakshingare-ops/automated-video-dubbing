@@ -67,6 +67,8 @@ def run_dubbing_pipeline(
     pipeline_t0 = time.perf_counter()
 
     try:
+        stage_timings = {}
+
         # [1/7] Downloading video
         t0 = time.perf_counter()
         emit("download", 5, f"[1/7] Downloading video: {options.url}")
@@ -78,7 +80,8 @@ def run_dubbing_pipeline(
         video_path = Path(meta["video_path"])
         title = meta["title"]
         duration = meta["duration"]
-        emit("download", 25, f"[1/7] Downloaded '{title}' ({duration:.1f}s) in {time.perf_counter() - t0:.1f}s")
+        stage_timings["download"] = round(time.perf_counter() - t0, 2)
+        emit("download", 25, f"[1/7] Downloaded '{title}' ({duration:.1f}s) in {stage_timings['download']:.1f}s")
 
         # [2/7] Extracting audio & resolving target language
         emit("transcribe", 28, "[2/7] Extracting 16kHz mono WAV & resolving target language...")
@@ -224,7 +227,40 @@ def run_dubbing_pipeline(
         )
 
         report_path = output_path.with_name(f"{output_path.stem}_validation_report.json")
+        length_ratio_flags = []
+        for t in translated_segments:
+            if t.original_text and t.translated_text:
+                ratio = len(t.translated_text) / max(1, len(t.original_text))
+                if ratio < 0.3 or ratio > 3.0:
+                    length_ratio_flags.append({
+                        "index": t.index,
+                        "ratio": round(ratio, 2),
+                        "original": t.original_text[:60],
+                        "translated": t.translated_text[:60],
+                    })
+        validation_report["length_ratio_flags"] = length_ratio_flags
+        validation_report["stage_timings_sec"] = stage_timings
         report_path.write_text(json.dumps(validation_report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        transcript_path = output_path.with_name(f"{output_path.stem}_transcript.json")
+        transcript_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "index": t.index,
+                        "start": round(t.start, 3),
+                        "end": round(t.end, 3),
+                        "speaker": speaker_ids[i] if i < len(speaker_ids) else "speaker_0",
+                        "original_text": t.original_text,
+                        "translated_text": t.translated_text,
+                    }
+                    for i, t in enumerate(translated_segments)
+                ],
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         total_elapsed = time.perf_counter() - pipeline_t0
         emit(

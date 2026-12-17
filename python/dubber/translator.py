@@ -262,6 +262,30 @@ def translate_segments(
     normalized_src = (source_lang or "hi").lower()
     normalized_tgt = (target_lang or "en").lower()
 
+    # Optional IndicTrans2 routing for Indic -> English when IndicTransToolkit is installed
+    if normalized_tgt == "en":
+        try:
+            from . import indic_translate
+
+            if indic_translate.is_indic(normalized_src):
+                flores = indic_translate.WHISPER_TO_FLORES[normalized_src]
+                out_texts = indic_translate.translate_batch([s.text for s in segments], flores)
+                if len(out_texts) == len(segments) and all(_is_valid_translation(t, "en") for t in out_texts):
+                    if progress_cb:
+                        progress_cb(f"Translated {len(segments)} segments via IndicTrans2 ({flores})")
+                    return [
+                        TranslatedSegment(
+                            index=s.index,
+                            start=s.start,
+                            end=s.end,
+                            original_text=s.text,
+                            translated_text=_clean_for_tts(out_texts[i]),
+                        )
+                        for i, s in enumerate(segments)
+                    ]
+        except Exception:
+            pass
+
     batches = _create_batches(segments, max_batch_size=batch_size)
     total_batches = len(batches)
     results_by_index: dict[int, TranslatedSegment] = {}

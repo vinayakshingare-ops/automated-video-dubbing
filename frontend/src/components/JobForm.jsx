@@ -22,36 +22,103 @@ const VOICE_OPTIONS = [
   { id: "", label: "Auto (Target Language Default)" },
 ];
 
+const BROWSER_COOKIE_OPTIONS = [
+  { id: "", label: "None (Default)" },
+  { id: "chrome", label: "Google Chrome" },
+  { id: "edge", label: "Microsoft Edge" },
+  { id: "brave", label: "Brave" },
+  { id: "firefox", label: "Firefox" },
+];
+
 export default function JobForm({ languages, gpuAvailable = true, onSubmit, disabled }) {
+  const [sourceMode, setSourceMode] = useState("url");
   const [url, setUrl] = useState("");
+  const [file, setFile] = useState(null);
   const [targetLang, setTargetLang] = useState("en");
   const [whisperModel, setWhisperModel] = useState("small");
   const [voice, setVoice] = useState("en-IN-PrabhatNeural");
   const [device, setDevice] = useState(gpuAvailable ? "cuda" : "auto");
+  const [cookiesFromBrowser, setCookiesFromBrowser] = useState("");
   const [preserveBgMusic, setPreserveBgMusic] = useState(false);
   const [useGtts, setUseGtts] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (sourceMode === "file") {
+      if (!file) return;
+      onSubmit({ file, targetLang, whisperModel, voice, device, preserveBgMusic, useGtts });
+      return;
+    }
     if (!url.trim()) return;
-    onSubmit({ url: url.trim(), targetLang, whisperModel, voice, device, preserveBgMusic, useGtts });
+    onSubmit({ url: url.trim(), targetLang, whisperModel, voice, device, cookiesFromBrowser, preserveBgMusic, useGtts });
   };
 
   return (
     <form className="card" onSubmit={handleSubmit}>
       <div className="form-grid">
-        <div className="full-width">
-          <label htmlFor="yt-url">YouTube Video URL</label>
-          <input
-            id="yt-url"
-            type="url"
-            placeholder="https://www.youtube.com/watch?v=..."
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            required
+        <div className="full-width" style={{ display: "flex", gap: "0.75rem" }}>
+          <button
+            type="button"
+            className={`btn ${sourceMode === "url" ? "" : "btn-secondary"}`}
+            onClick={() => setSourceMode("url")}
             disabled={disabled}
-          />
+          >
+            YouTube URL
+          </button>
+          <button
+            type="button"
+            className={`btn ${sourceMode === "file" ? "" : "btn-secondary"}`}
+            onClick={() => setSourceMode("file")}
+            disabled={disabled}
+          >
+            Upload Local Video (.mp4)
+          </button>
         </div>
+
+        {sourceMode === "url" ? (
+          <>
+            <div className="full-width">
+              <label htmlFor="yt-url">YouTube Video URL</label>
+              <input
+                id="yt-url"
+                type="url"
+                placeholder="https://www.youtube.com/watch?v=..."
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                required
+                disabled={disabled}
+              />
+            </div>
+
+            <div className="full-width">
+              <label htmlFor="cookies-browser">YouTube Browser Cookies (if YouTube asks to sign in — close that browser first)</label>
+              <select
+                id="cookies-browser"
+                value={cookiesFromBrowser}
+                onChange={(e) => setCookiesFromBrowser(e.target.value)}
+                disabled={disabled}
+              >
+                {BROWSER_COOKIE_OPTIONS.map((b) => (
+                  <option key={b.id || "none"} value={b.id}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        ) : (
+          <div className="full-width">
+            <label htmlFor="local-video">Select Local Video File (.mp4, .mkv, .webm)</label>
+            <input
+              id="local-video"
+              type="file"
+              accept="video/*"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              required
+              disabled={disabled}
+            />
+          </div>
+        )}
 
         <div>
           <label htmlFor="target-lang">Target Dubbing Language</label>

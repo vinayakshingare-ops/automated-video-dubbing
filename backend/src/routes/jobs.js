@@ -1,9 +1,14 @@
 import { execFile } from "node:child_process";
 import express from "express";
 import fs from "node:fs";
+import path from "node:path";
+import multer from "multer";
 import { jobManager, SUPPORTED_LANGUAGES } from "../services/jobManager.js";
 
 const router = express.Router();
+const UPLOAD_DIR = path.resolve(process.env.OUTPUT_DIR || "../output", "uploads");
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const upload = multer({ dest: UPLOAD_DIR, limits: { fileSize: 2 * 1024 * 1024 * 1024 } });
 
 const YOUTUBE_URL_REGEX = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\/.+/i;
 
@@ -36,7 +41,7 @@ router.get("/jobs", (_req, res) => {
 });
 
 router.post("/jobs", (req, res) => {
-  const { url, targetLang = "en", whisperModel = "base", device = "auto", preserveBgMusic = false, useGtts = false, voice = "" } = req.body || {};
+  const { url, targetLang = "en", whisperModel = "small", device = "auto", cookiesFromBrowser = "", preserveBgMusic = false, useGtts = false, voice = "" } = req.body || {};
 
   if (!url || typeof url !== "string" || !YOUTUBE_URL_REGEX.test(url.trim())) {
     return res.status(400).json({ error: "Please provide a valid YouTube URL." });
@@ -45,10 +50,33 @@ router.post("/jobs", (req, res) => {
   const job = jobManager.createJob({
     url: url.trim(),
     targetLang: String(targetLang).trim() || "en",
-    whisperModel: String(whisperModel).trim() || "base",
+    whisperModel: String(whisperModel).trim() || "small",
     device: String(device || "auto").trim(),
+    cookiesFromBrowser: String(cookiesFromBrowser || "").trim(),
     preserveBgMusic: Boolean(preserveBgMusic),
     useGtts: Boolean(useGtts),
+    voice: String(voice || "").trim(),
+  });
+
+  res.status(202).json({ job });
+});
+
+router.post("/jobs/upload", upload.single("video"), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: "Please select a video file to upload." });
+  }
+  const { targetLang = "en", whisperModel = "small", device = "auto", preserveBgMusic = "false", useGtts = "false", voice = "" } = req.body || {};
+  const ext = path.extname(req.file.originalname) || ".mp4";
+  const targetPath = `${req.file.path}${ext}`;
+  fs.renameSync(req.file.path, targetPath);
+
+  const job = jobManager.createJob({
+    videoFile: targetPath,
+    targetLang: String(targetLang).trim() || "en",
+    whisperModel: String(whisperModel).trim() || "small",
+    device: String(device || "auto").trim(),
+    preserveBgMusic: preserveBgMusic === "true" || preserveBgMusic === true,
+    useGtts: useGtts === "true" || useGtts === true,
     voice: String(voice || "").trim(),
   });
 

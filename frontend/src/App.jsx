@@ -73,11 +73,24 @@ export default function App() {
   const handleStartJob = async (payload) => {
     setSubmitError("");
     try {
-      const res = await fetch("/api/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      let res;
+      if (payload.file) {
+        const form = new FormData();
+        form.append("video", payload.file);
+        form.append("targetLang", payload.targetLang);
+        form.append("whisperModel", payload.whisperModel);
+        form.append("device", payload.device);
+        form.append("voice", payload.voice || "");
+        form.append("preserveBgMusic", String(Boolean(payload.preserveBgMusic)));
+        form.append("useGtts", String(Boolean(payload.useGtts)));
+        res = await fetch("/api/jobs/upload", { method: "POST", body: form });
+      } else {
+        res = await fetch("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
       const data = await res.json();
       if (!res.ok) {
         setSubmitError(data.error || "Failed to start dubbing job.");

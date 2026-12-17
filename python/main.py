@@ -13,6 +13,7 @@ def parse_args() -> argparse.Namespace:
         description="Automated YouTube Video Dubbing System (yt-dlp + faster-whisper + Pluggable TTS + FFmpeg)"
     )
     parser.add_argument("--url", type=str, help="YouTube video URL to dub")
+    parser.add_argument("--video-file", type=str, default=None, help="Path to a local MP4/video file to dub")
     parser.add_argument(
         "--source-lang",
         type=str,
@@ -138,10 +139,11 @@ def prompt_target_language() -> str:
 def main() -> int:
     args = parse_args()
 
-    url = args.url
-    if not url:
+    url = args.url or ""
+    video_file = Path(args.video_file) if args.video_file else None
+    if not url and not video_file:
         if args.non_interactive:
-            print("Error: --url is required in --non-interactive mode.", file=sys.stderr)
+            print("Error: --url or --video-file is required in --non-interactive mode.", file=sys.stderr)
             return 1
         url = input("Enter YouTube URL: ").strip()
         if not url:
@@ -155,6 +157,7 @@ def main() -> int:
 
     options = DubbingOptions(
         url=url,
+        video_file=video_file,
         target_lang=target_lang,
         source_lang=args.source_lang,
         output_dir=Path(args.output_dir),

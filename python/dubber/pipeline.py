@@ -21,7 +21,8 @@ from .validation import validate_pipeline_segments
 
 @dataclass
 class DubbingOptions:
-    url: str
+    url: str = ""
+    video_file: Optional[Path] = None
     target_lang: str = "en"
     source_lang: str = "hi"
     output_dir: Path = Path("output")
@@ -71,21 +72,37 @@ def run_dubbing_pipeline(
     try:
         stage_timings = {}
 
-        # [1/7] Downloading video
+        # [1/7] Downloading video (or loading local video file)
         t0 = time.perf_counter()
-        emit("download", 5, f"[1/7] Downloading video: {options.url}")
-        meta = download_youtube_video(
-            url=options.url,
-            work_dir=work_dir,
-            cookies_file=options.cookies_file,
-            cookies_from_browser=options.cookies_from_browser,
-            progress_cb=lambda msg: emit("download", 15, msg),
-        )
-        video_path = Path(meta["video_path"])
-        title = meta["title"]
-        duration = meta["duration"]
-        stage_timings["download"] = round(time.perf_counter() - t0, 2)
-        emit("download", 25, f"[1/7] Downloaded '{title}' ({duration:.1f}s) in {stage_timings['download']:.1f}s")
+        if options.video_file is not None:
+            src_file = options.video_file.resolve()
+            if not src_file.exists():
+                raise FileNotFoundError(f"Local video file not found: {src_file}")
+            emit("download", 10, f"[1/7] Loading local video: {src_file.name}")
+            import subprocess
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(src_file)],
+                capture_output=True, text=True, check=True,
+            )
+            video_path = src_file
+            title = src_file.stem
+            duration = float(probe.stdout.strip() or 0.0)
+            stage_timings["download"] = round(time.perf_counter() - t0, 2)
+            emit("download", 25, f"[1/7] Loaded '{title}' ({duration:.1f}s) in {stage_timings['download']:.1f}s")
+        else:
+            emit("download", 5, f"[1/7] Downloading video: {options.url}")
+            meta = download_youtube_video(
+                url=options.url,
+                work_dir=work_dir,
+                cookies_file=options.cookies_file,
+                cookies_from_browser=options.cookies_from_browser,
+                progress_cb=lambda msg: emit("download", 15, msg),
+            )
+            video_path = Path(meta["video_path"])
+            title = meta["title"]
+            duration = meta["duration"]
+            stage_timings["download"] = round(time.perf_counter() - t0, 2)
+            emit("download", 25, f"[1/7] Downloaded '{title}' ({duration:.1f}s) in {stage_timings['download']:.1f}s")
 
         # [2/7] Extracting audio & resolving target language
         emit("transcribe", 28, "[2/7] Extracting 16kHz mono WAV & resolving target language...")

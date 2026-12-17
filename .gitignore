@@ -13,6 +13,7 @@ build/
 # Environment & secrets
 .env
 .env.local
+cookies.txt
 
 # Generated media & temp files
 output/

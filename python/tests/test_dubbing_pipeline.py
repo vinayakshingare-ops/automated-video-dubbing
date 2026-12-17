@@ -10,6 +10,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from dubber.audio_quality_checker import check_synthesized_coverage, detect_unexpected_gaps
+from dubber.duplicate_detector import DuplicateTracker, clean_processing_phrase_loops
 from dubber.mixer import (
     build_aligned_audio_track,
     merge_audio_with_video,
@@ -20,7 +22,13 @@ from dubber.pronunciation_dictionary import apply_pronunciation_corrections
 from dubber.speaker_detection import detect_speakers, extract_speaker_references, parse_speaker_voice_overrides
 from dubber.synthesizer import SynthesizedSegment, _deduplicate_for_tts
 from dubber.timestamp_sync import TimelineSegment, resolve_timeline_conflicts, split_long_sentence
-from dubber.transcriber import TranscriptSegment, _remove_phrase_loops, validate_and_clean_segments
+from dubber.transcriber import (
+    TranscriptSegment,
+    probe_nvidia_gpu,
+    select_whisper_model_for_vram,
+    validate_and_clean_segments,
+)
+from dubber.translation_validator import validate_translations
 from dubber.translator import TranslatedSegment, _clean_for_tts, _contains_devanagari, _is_valid_translation
 
 
@@ -64,16 +72,35 @@ class TestTranscriptionValidation(unittest.TestCase):
         self.assertEqual(len(cleaned), 2)
 
     def test_phrase_loop_and_overlapping_duplicate_removed(self):
-        self.assertEqual(
-            _remove_phrase_loops("यह बहुत अच्छा है यह बहुत अच्छा है"),
-            "यह बहुत अच्छा है",
-        )
+        cleaned_text, changed = clean_processing_phrase_loops("यह बहुत अच्छा है यह बहुत अच्छा है")
+        self.assertTrue(changed)
+        self.assertEqual(cleaned_text, "यह बहुत अच्छा है")
+        # Preserve legitimate 1-word conversational emphasis
+        natural, nat_changed = clean_processing_phrase_loops("no no wait a minute")
+        self.assertFalse(nat_changed)
+        self.assertEqual(natural, "no no wait a minute")
+
+        tracker = DuplicateTracker()
         raw = [
             TranscriptSegment(0, 0.0, 3.0, "Welcome to Mumbai today"),
-            TranscriptSegment(1, 2.2, 4.5, "Welcome to Mumbai today"),  # overlapping duplicate
+            TranscriptSegment(1, 2.2, 4.5, "Welcome to Mumbai today"),
         ]
-        cleaned = validate_and_clean_segments(raw)
+        cleaned = validate_and_clean_segments(raw, tracker=tracker)
         self.assertEqual(len(cleaned), 1)
+        self.assertEqual(tracker.to_report()["total_duplicates_corrected"], 1)
+
+    def test_gpu_vram_model_selection_and_validation_reports(self):
+        self.assertEqual(select_whisper_model_for_vram("auto", {"cuda_available": True, "vram_free_mb": 6000}), "large-v3")
+        self.assertEqual(select_whisper_model_for_vram("auto", {"cuda_available": True, "vram_free_mb": 3500}), "medium")
+        self.assertEqual(select_whisper_model_for_vram("auto", {"cuda_available": False, "vram_free_mb": 0}), "base")
+        gpu = probe_nvidia_gpu()
+        self.assertIn("cuda_available", gpu)
+
+        rep = validate_translations([TranslatedSegment(0, 0.0, 1.0, "नमस्ते", "नमस्ते")], target_lang="en")
+        self.assertEqual(rep["untranslated_hindi_count"], 1)
+
+        cov = check_synthesized_coverage([TranslatedSegment(0, 0.0, 1.0, "a", "Hello")], [])
+        self.assertEqual(cov["missing_indices"], [0])
 
     def test_translation_dedup_and_tts_dedup(self):
         self.assertEqual(_clean_for_tts("Hello world. Hello world."), "Hello world.")

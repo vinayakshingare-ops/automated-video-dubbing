@@ -34,9 +34,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--whisper-model",
         type=str,
-        default="base",
-        choices=["tiny", "base", "small", "medium", "large-v3"],
-        help="faster-whisper model size (default: base)",
+        default="auto",
+        choices=["auto", "tiny", "base", "small", "medium", "large-v3"],
+        help="faster-whisper model size (default: auto, selects based on GPU VRAM)",
     )
     parser.add_argument(
         "--device",

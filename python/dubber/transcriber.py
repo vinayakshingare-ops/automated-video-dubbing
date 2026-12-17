@@ -1,7 +1,7 @@
 """Chunked, VAD-filtered speech transcription powered by faster-whisper."""
 
 from dataclasses import dataclass
-from difflib import SequenceMatcher
+import gc
 import math
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import re
 import site
 import subprocess
 import sys
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 
 def _register_nvidia_dlls() -> None:
@@ -36,6 +36,11 @@ _register_nvidia_dlls()
 
 import ctranslate2
 from faster_whisper import WhisperModel
+from .duplicate_detector import (
+    DuplicateTracker,
+    clean_processing_phrase_loops,
+    is_overlapping_duplicate,
+)
 
 
 @dataclass
@@ -47,6 +52,7 @@ class TranscriptSegment:
     avg_logprob: float = 0.0
     no_speech_prob: float = 0.0
     compression_ratio: float = 1.0
+    needs_review: bool = False
 
 
 def extract_audio_wav(video_path: Path, output_wav: Path) -> Path:
@@ -84,6 +90,47 @@ def _probe_duration_sec(audio_path: Path) -> float:
     return float(res.stdout.strip() or 0.0)
 
 
+def probe_nvidia_gpu() -> Dict[str, object]:
+    """Dynamically detect NVIDIA GPU name and VRAM (MB) without assuming hardware."""
+    info: Dict[str, object] = {"cuda_available": False, "gpu_name": None, "vram_total_mb": 0, "vram_free_mb": 0}
+    try:
+        if ctranslate2.get_cuda_device_count() <= 0:
+            return info
+        info["cuda_available"] = True
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            line = res.stdout.strip().splitlines()[0]
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 3:
+                info["gpu_name"] = parts[0]
+                info["vram_total_mb"] = int(float(parts[1]))
+                info["vram_free_mb"] = int(float(parts[2]))
+    except Exception:
+        pass
+    return info
+
+
+def select_whisper_model_for_vram(requested_model: str, gpu_info: Dict[str, object]) -> str:
+    """Select an appropriate Whisper model based on actual detected VRAM when 'auto' is requested."""
+    if requested_model != "auto":
+        return requested_model
+    if not gpu_info.get("cuda_available"):
+        return "base"
+    free_mb = int(gpu_info.get("vram_free_mb") or gpu_info.get("vram_total_mb") or 0)
+    if free_mb >= 5500:
+        return "large-v3"
+    if free_mb >= 2800:
+        return "medium"
+    if free_mb >= 1600:
+        return "small"
+    return "base"
+
+
 def _resolve_device_and_compute(
     device: str = "auto",
     compute_type: str = "auto",
@@ -91,16 +138,16 @@ def _resolve_device_and_compute(
     batch_size: int = 16,
 ) -> Tuple[str, str, int]:
     """Resolve optimal device, compute_type, and VRAM-safe batch_size."""
-    has_cuda = False
-    try:
-        has_cuda = ctranslate2.get_cuda_device_count() > 0
-    except Exception:
-        has_cuda = False
-
+    gpu_info = probe_nvidia_gpu()
+    has_cuda = bool(gpu_info["cuda_available"])
     resolved_device = "cuda" if (device == "auto" and has_cuda) else ("cpu" if device == "auto" else device)
 
     if compute_type == "auto":
-        resolved_compute = "int8_float16" if resolved_device == "cuda" else "int8"
+        if resolved_device == "cuda":
+            total_mb = int(gpu_info.get("vram_total_mb") or 0)
+            resolved_compute = "float16" if total_mb >= 7500 else "int8_float16"
+        else:
+            resolved_compute = "int8"
     else:
         resolved_compute = compute_type
 
@@ -111,54 +158,48 @@ def _resolve_device_and_compute(
     return resolved_device, resolved_compute, safe_batch
 
 
-def _remove_phrase_loops(text: str) -> str:
-    """Collapse consecutive repeated multi-word phrases inside one segment."""
-    words = text.split()
-    if len(words) < 6:
-        return text
-    for n in range(min(6, len(words) // 2), 1, -1):
-        i = 0
-        out: List[str] = []
-        while i < len(words):
-            phrase = words[i : i + n]
-            out.extend(phrase)
-            i += n
-            while i + n <= len(words) and [w.lower() for w in words[i : i + n]] == [w.lower() for w in phrase]:
-                i += n
-        words = out
-    return " ".join(words)
-
-
-def validate_and_clean_segments(raw_segments: List[TranscriptSegment]) -> List[TranscriptSegment]:
+def validate_and_clean_segments(
+    raw_segments: List[TranscriptSegment],
+    tracker: Optional[DuplicateTracker] = None,
+) -> List[TranscriptSegment]:
     """
     Remove empty, invalid-timestamp, overlapping-duplicate, or hallucinated
-    segments while preserving legitimate speech and monotonic timestamps.
+    segments while retaining uncertain speech with `needs_review=True` and logging
+    all corrected duplicates.
     """
     cleaned: List[TranscriptSegment] = []
     prev_norm = ""
     prev_end = 0.0
 
     for seg in sorted(raw_segments, key=lambda s: (s.start, s.end)):
-        text = _remove_phrase_loops((seg.text or "").strip())
-        if not text:
+        raw_text = (seg.text or "").strip()
+        # Collapse repeated Devanagari diacritics/matras (e.g., लूँँँँ -> लूँ)
+        raw_text = re.sub(r"([\u0900-\u0903\u093A-\u094F\u0951-\u0957])\1+", r"\1", raw_text)
+        if not raw_text:
             continue
         if seg.end <= seg.start or seg.start < 0:
             continue
         if seg.compression_ratio > 2.6 and seg.avg_logprob < -1.2:
+            if tracker:
+                tracker.record("transcription", seg.index, "compression_hallucination", raw_text, "")
             continue
 
-        norm = re.sub(r"\s+", " ", text.lower())
-        if prev_norm:
-            similarity = SequenceMatcher(None, norm, prev_norm).ratio()
-            if (norm == prev_norm or similarity >= 0.88) and len(norm) > 4:
-                continue
-            if seg.start < prev_end and similarity >= 0.70:
-                continue
+        text, loop_changed = clean_processing_phrase_loops(raw_text)
+        if loop_changed and tracker:
+            tracker.record("transcription", seg.index, "phrase_loop", raw_text, text)
+
+        is_dup, sim = is_overlapping_duplicate(text, seg.start, seg.end, prev_norm, prev_end)
+        if is_dup:
+            if tracker:
+                tracker.record("transcription", seg.index, f"overlapping_duplicate(sim={sim:.2f})", text, "")
+            continue
 
         adj_start = max(float(seg.start), prev_end)
         adj_end = float(seg.end)
         if adj_end <= adj_start + 0.05:
             continue
+
+        needs_review = seg.avg_logprob < -0.95 or seg.no_speech_prob > 0.55
 
         cleaned.append(
             TranscriptSegment(
@@ -169,9 +210,10 @@ def validate_and_clean_segments(raw_segments: List[TranscriptSegment]) -> List[T
                 avg_logprob=seg.avg_logprob,
                 no_speech_prob=seg.no_speech_prob,
                 compression_ratio=seg.compression_ratio,
+                needs_review=needs_review,
             )
         )
-        prev_norm = norm
+        prev_norm = text
         prev_end = adj_end
 
     return cleaned
@@ -293,43 +335,47 @@ def transcribe_audio(
     device: str = "auto",
     compute_type: str = "auto",
     chunk_duration_sec: int = 600,
+    duplicate_tracker: Optional[DuplicateTracker] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, List[TranscriptSegment]]:
     """
     Transcribe Hindi/multilingual speech into original-language text segments with
-    accurate timestamps, VAD filtering, anti-hallucination thresholds, and chunking
-    for long (30-min / 2-hour) videos.
+    word-level timestamp refinement, dynamic VRAM selection, VAD filtering,
+    duplicate tracking, and long-video chunking.
     """
     cpu_threads = max(1, (os.cpu_count() or 4))
+    gpu_info = probe_nvidia_gpu()
+    chosen_model = select_whisper_model_for_vram(model_name, gpu_info)
     resolved_device, resolved_compute, _ = _resolve_device_and_compute(
         device=device,
         compute_type=compute_type,
-        model_name=model_name,
+        model_name=chosen_model,
         batch_size=batch_size,
     )
 
     lang_arg = None if (not source_language or source_language.lower() == "auto") else source_language.lower()
 
     if progress_cb:
+        gpu_label = f"{gpu_info['gpu_name']} ({gpu_info['vram_free_mb']}MB free)" if gpu_info.get("gpu_name") else resolved_device.upper()
         progress_cb(
-            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute})..."
+            f"Loading faster-whisper ({chosen_model} on {gpu_label} / {resolved_compute})..."
         )
 
-    def _load_model(dev: str, comp: str) -> WhisperModel:
+    def _load_model(m_name: str, dev: str, comp: str) -> WhisperModel:
         return WhisperModel(
-            model_name,
+            m_name,
             device=dev,
             compute_type=comp,
             cpu_threads=cpu_threads,
         )
 
     try:
-        model = _load_model(resolved_device, resolved_compute)
+        model = _load_model(chosen_model, resolved_device, resolved_compute)
     except Exception as exc:
         if resolved_device == "cuda":
             if progress_cb:
-                progress_cb(f"CUDA unavailable ({exc}); falling back to CPU int8")
-            model = _load_model("cpu", "int8")
+                progress_cb(f"CUDA unavailable/OOM ({exc}); falling back to CPU int8")
+            model = _load_model(chosen_model if chosen_model != "large-v3" else "medium", "cpu", "int8")
         else:
             raise
 
@@ -339,7 +385,6 @@ def transcribe_audio(
         chunk_duration_sec=chunk_duration_sec,
     )
 
-    # Detect language once across the first chunk/track if 'auto' was requested
     if lang_arg is None:
         _, info = model.transcribe(
             str(chunks[0][1]),
@@ -356,13 +401,14 @@ def transcribe_audio(
 
     for c_idx, (offset_sec, chunk_path) in enumerate(chunks, start=1):
         if progress_cb:
-            progress_cb(f"Transcribing chunk {c_idx}/{total_chunks} (language='{lang_arg}', beam_size=5)...")
+            progress_cb(f"Transcribing chunk {c_idx}/{total_chunks} (language='{lang_arg}', beam_size=5, word_timestamps=True)...")
 
         segments_iter, _ = model.transcribe(
             str(chunk_path),
             language=lang_arg,
-            task="transcribe",  # Always transcribe into source language first
+            task="transcribe",
             beam_size=5,
+            word_timestamps=True,
             vad_filter=True,
             vad_parameters={
                 "min_silence_duration_ms": 500,
@@ -378,11 +424,14 @@ def transcribe_audio(
             text = (seg.text or "").strip()
             if not text:
                 continue
+            words = getattr(seg, "words", None)
+            w_start = float(words[0].start) if words else float(seg.start)
+            w_end = float(words[-1].end) if words else float(seg.end)
             raw_segments.append(
                 TranscriptSegment(
                     index=len(raw_segments),
-                    start=float(seg.start) + offset_sec,
-                    end=float(seg.end) + offset_sec,
+                    start=w_start + offset_sec,
+                    end=max(w_end, w_start + 0.05) + offset_sec,
                     text=text,
                     avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
                     no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
@@ -390,12 +439,17 @@ def transcribe_audio(
                 )
             )
 
-    cleaned = validate_and_clean_segments(raw_segments)
+    # Free Whisper GPU/CPU memory immediately after transcription
+    del model
+    gc.collect()
+
+    cleaned = validate_and_clean_segments(raw_segments, tracker=duplicate_tracker)
     coalesced = _coalesce_segments(cleaned)
 
+    flagged = sum(1 for s in coalesced if s.needs_review)
     if progress_cb:
         progress_cb(
-            f"Transcribed {len(raw_segments)} raw -> {len(cleaned)} valid -> {len(coalesced)} sentence segments"
+            f"Transcribed {len(raw_segments)} raw -> {len(cleaned)} valid -> {len(coalesced)} segments (flagged_for_review={flagged})"
         )
 
     return lang_arg, coalesced

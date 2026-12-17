@@ -125,15 +125,17 @@ def run_dubbing_pipeline(
             f"{p.speaker_id}({p.gender}/{p.median_f0_hz:.0f}Hz->{p.voice})"
             for p in speaker_profiles.values()
         )
+        stage_timings["transcribe"] = round(time.perf_counter() - t0, 2)
         emit(
             "transcribe",
             50,
-            f"[3/7] Transcribed {len(segments)} segments (lang='{detected_lang}') | Speakers: {spk_summary} in {time.perf_counter() - t0:.1f}s",
+            f"[3/7] Transcribed {len(segments)} segments (lang='{detected_lang}') | Speakers: {spk_summary} in {stage_timings['transcribe']:.1f}s",
         )
 
         # [4/7] Translating into target language
         t0 = time.perf_counter()
         if whisper_task == "translate":
+            stage_timings["translate"] = 0.0
             emit("translate", 65, f"[4/7] Used faster-whisper direct translation into English ({len(segments)} segments).")
             translated_segments = [
                 TranslatedSegment(
@@ -155,7 +157,8 @@ def run_dubbing_pipeline(
                 batch_size=options.batch_size,
                 progress_cb=lambda msg: emit("translate", 62, msg),
             )
-            emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
+            stage_timings["translate"] = round(time.perf_counter() - t0, 2)
+            emit("translate", 65, f"[4/7] Translation complete in {stage_timings['translate']:.1f}s")
 
         # [5/7] Generating speaker-matched English voice with pronunciation correction
         t0 = time.perf_counter()
@@ -178,10 +181,11 @@ def run_dubbing_pipeline(
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
         fallback_count = sum(1 for s in synthesized if s.engine_used.startswith("fallback:"))
+        stage_timings["synthesize"] = round(time.perf_counter() - t0, 2)
         emit(
             "synthesize",
             85,
-            f"[5/7] Generated {len(synthesized)}/{len(translated_segments)} clips (fallbacks={fallback_count}) in {time.perf_counter() - t0:.1f}s",
+            f"[5/7] Generated {len(synthesized)}/{len(translated_segments)} clips (fallbacks={fallback_count}) in {stage_timings['synthesize']:.1f}s",
         )
 
         # [6/7] Synchronizing audio timeline
@@ -203,10 +207,11 @@ def run_dubbing_pipeline(
             timeline=resolved_timeline,
             target_lang=lang_config.code,
         )
+        stage_timings["sync"] = round(time.perf_counter() - t0, 2)
         emit(
             "mix",
             92,
-            f"[6/7] Audio synchronized in {time.perf_counter() - t0:.1f}s "
+            f"[6/7] Audio synchronized in {stage_timings['sync']:.1f}s "
             f"(valid={validation_report['valid_segments']}/{validation_report['total_segments']}, "
             f"timing_review={validation_report['flagged_for_timing_review']})",
         )
@@ -225,6 +230,7 @@ def run_dubbing_pipeline(
             preserve_bg_music=options.preserve_bg_music,
             progress_cb=lambda msg: emit("mix", 98, msg),
         )
+        stage_timings["export"] = round(time.perf_counter() - t0, 2)
 
         report_path = output_path.with_name(f"{output_path.stem}_validation_report.json")
         length_ratio_flags = []
@@ -262,11 +268,15 @@ def run_dubbing_pipeline(
             encoding="utf-8",
         )
 
+        # Clean chunk checkpoints after verified export unless keep_temp is set
+        if not options.keep_temp and ckpt_dir.exists():
+            shutil.rmtree(ckpt_dir, ignore_errors=True)
+
         total_elapsed = time.perf_counter() - pipeline_t0
         emit(
             "done",
             100,
-            f"[7/7] Exported & validated in {time.perf_counter() - t0:.1f}s (Total: {total_elapsed:.1f}s): {output_path}",
+            f"[7/7] Exported & validated in {stage_timings['export']:.1f}s (Total: {total_elapsed:.1f}s): {output_path}",
         )
         return output_path
     finally:

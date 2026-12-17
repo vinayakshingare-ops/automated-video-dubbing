@@ -210,9 +210,10 @@ def _coalesce_segments(
         combined_dur = nxt.end - cur.start
         combined_len = len(cur.text) + 1 + len(nxt.text)
         ends_sentence = cur.text.endswith((".", "?", "!", "।", "。", "！", "？"))
+        cur_too_short = (cur.end - cur.start) < 1.5
 
         if (
-            not ends_sentence
+            (not ends_sentence or (cur_too_short and gap <= 0.65))
             and gap <= max_gap_sec
             and combined_dur <= max_duration_sec
             and combined_len <= max_chars

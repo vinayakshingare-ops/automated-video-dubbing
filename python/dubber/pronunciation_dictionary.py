@@ -24,6 +24,7 @@ PRONUNCIATION_MAP_GENERAL: Dict[str, str] = {
     "Mughal": "Moo-gul",
     "Acha": "Ach-chaa",
     "Achha": "Ach-chaa",
+    "Wiking": "Viking",
     "Yaar": "Yaar",
     "Bhai": "Brother",
     "Didi": "Dee-dee",
@@ -38,6 +39,7 @@ PRONUNCIATION_MAP_IN_ENGLISH: Dict[str, str] = {
     "Namaste": "Namastey",
     "Pranam": "Pranaam",
     "Acha": "Achha",
+    "Wiking": "Viking",
 }
 
 

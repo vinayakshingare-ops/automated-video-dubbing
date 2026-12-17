@@ -162,6 +162,13 @@ def resolve_timeline_conflicts(
             needed_speed = seg.original_duration / available_dur
             speed = min(max_natural_speed, max(1.0, needed_speed))
             adjusted_dur = seg.original_duration / speed
+            # If still slightly over, borrow up to 0.25s of preceding silence (never overlapping prev_end)
+            if adjusted_dur > available_dur:
+                slack_before = max(0.0, placed_start - prev_end)
+                borrow = min(0.25, slack_before, adjusted_dur - available_dur)
+                if borrow > 0.0:
+                    placed_start -= borrow
+                    available_dur += borrow
             if adjusted_dur > available_dur + 0.15:
                 needs_review = True
             placed_end = placed_start + min(available_dur, adjusted_dur)

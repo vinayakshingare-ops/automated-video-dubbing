@@ -60,27 +60,50 @@ def shorten_english_naturally(text: str) -> str:
 def adjust_audio_speed(input_file: Path, output_file: Path, speed: float) -> Path:
     """
     Adjust audio playback speed gently using FFmpeg's atempo filter ([0.90, 1.25]).
+    If FFmpeg fails on a malformed MP3 frame, retries via clean WAV re-decode,
+    and falls back to `input_file` rather than crashing the entire job.
     """
     ratio = max(0.90, min(1.25, float(speed)))
     if abs(ratio - 1.0) <= 0.03:
         return input_file
 
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(input_file),
-            "-filter:a",
-            f"atempo={ratio:.4f}",
-            "-vn",
-            str(output_file),
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return output_file
+    def _run_atempo(src: Path, dst: Path) -> bool:
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(src),
+                "-filter:a",
+                f"atempo={ratio:.4f}",
+                "-vn",
+                str(dst),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return res.returncode == 0 and dst.exists() and dst.stat().st_size > 0
+
+    if _run_atempo(input_file, output_file):
+        return output_file
+
+    # Retry via clean pydub WAV decode in case edge-tts MP3 header/frames tripped ffmpeg
+    try:
+        from pydub import AudioSegment
+
+        clean_wav = output_file.with_suffix(".clean.wav")
+        with open(input_file, "rb") as fh:
+            fmt = input_file.suffix.lstrip(".").lower() or "mp3"
+            AudioSegment.from_file(fh, format=fmt).export(str(clean_wav), format="wav")
+        if _run_atempo(clean_wav, output_file):
+            clean_wav.unlink(missing_ok=True)
+            return output_file
+        clean_wav.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    print(f"[warn] atempo failed for {input_file.name}; keeping original speed.", flush=True)
+    return input_file
 
 
 def split_long_sentence(text: str, max_chars: int = 120) -> List[str]:

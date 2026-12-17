@@ -9,6 +9,7 @@ from pydub import AudioSegment
 from .config import LanguageConfig
 from .pronunciation_dictionary import apply_pronunciation_corrections
 from .speaker_detection import SpeakerProfile
+from .timestamp_sync import shorten_english_naturally
 from .translator import TranslatedSegment
 from .tts_engines import TTSEngine, TTSRegistry
 
@@ -118,6 +119,26 @@ async def _synthesize_all_async(
                 duration = await asyncio.to_thread(_measure_duration, out_path)
                 next_start = segments[pos + 1].start if pos + 1 < total else seg.end
                 slot_dur = max(0.5, next_start - seg.start)
+                if (
+                    primary_engine.name == "edge"
+                    and engine_used.startswith("edge")
+                    and duration > slot_dur * 1.25
+                    and lang_config.code == "en"
+                ):
+                    shortened = shorten_english_naturally(tts_text)
+                    if shortened != tts_text:
+                        try:
+                            await primary_engine.synthesize(
+                                text=shortened,
+                                lang_config=lang_config,
+                                out_path=out_path,
+                                voice_override=seg_voice,
+                            )
+                            tts_text = shortened
+                            duration = await asyncio.to_thread(_measure_duration, out_path)
+                        except Exception:
+                            pass
+
                 if (
                     primary_engine.name == "edge"
                     and engine_used.startswith("edge")

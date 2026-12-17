@@ -19,9 +19,10 @@ from dubber.mixer import (
 from dubber.pronunciation_dictionary import apply_pronunciation_corrections
 from dubber.speaker_detection import detect_speakers, extract_speaker_references, parse_speaker_voice_overrides
 from dubber.synthesizer import SynthesizedSegment, _deduplicate_for_tts
-from dubber.timestamp_sync import TimelineSegment, resolve_timeline_conflicts, split_long_sentence
+from dubber.timestamp_sync import TimelineSegment, resolve_timeline_conflicts, shorten_english_naturally, split_long_sentence
 from dubber.transcriber import TranscriptSegment, _remove_phrase_loops, validate_and_clean_segments
 from dubber.translator import TranslatedSegment, _clean_for_tts, _contains_devanagari, _is_valid_translation
+from dubber.validation import validate_pipeline_segments
 
 
 def _write_tone_wav(path: Path, duration_sec: float, freq_hz: float = 440.0, sr: int = 44100) -> None:
@@ -148,9 +149,24 @@ class TestTimestampSyncAndExport(unittest.TestCase):
             TimelineSegment(0, 10.0, 14.0, "speaker_0", "en-IN-PrabhatNeural", Path("a.mp3"), original_duration=6.0),
             TimelineSegment(1, 14.0, 17.0, "speaker_1", "en-IN-NeerjaNeural", Path("b.mp3"), original_duration=2.0),
         ]
-        resolved = resolve_timeline_conflicts(segs, total_duration_sec=20.0, max_natural_speed=1.35)
-        self.assertLessEqual(resolved[0].speed_applied, 1.35)
+        resolved = resolve_timeline_conflicts(segs, total_duration_sec=20.0, max_natural_speed=1.25)
+        self.assertLessEqual(resolved[0].speed_applied, 1.25)
+        self.assertTrue(resolved[0].needs_timing_review)
         self.assertGreaterEqual(resolved[1].placed_start, resolved[0].placed_end)
+
+        self.assertEqual(
+            shorten_english_naturally("Actually, it is very good and we are ready."),
+            "it's very good and we're ready.",
+        )
+
+        val = validate_pipeline_segments(
+            transcribed=[TranscriptSegment(0, 0.0, 2.0, "नमस्ते")],
+            translated=[TranslatedSegment(0, 0.0, 2.0, "नमस्ते", "Hello")],
+            synthesized=[],
+            timeline=resolved,
+            target_lang="en",
+        )
+        self.assertEqual(val["failed_segments"], 1)
 
         clauses = split_long_sentence(
             "When Iltutmish arrived in Delhi, the empire was unstable, and he rebuilt the administration carefully.",

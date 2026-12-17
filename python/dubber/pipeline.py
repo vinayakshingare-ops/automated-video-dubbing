@@ -15,7 +15,8 @@ from .mixer import build_aligned_audio_track, merge_audio_with_video
 from .speaker_detection import detect_speakers, parse_speaker_voice_overrides
 from .synthesizer import synthesize_segments
 from .transcriber import extract_audio_wav, transcribe_audio
-from .translator import translate_segments
+from .translator import TranslatedSegment, translate_segments
+from .validation import validate_pipeline_segments
 
 
 @dataclass
@@ -24,7 +25,7 @@ class DubbingOptions:
     target_lang: str = "en"
     source_lang: str = "hi"
     output_dir: Path = Path("output")
-    whisper_model: str = "medium"
+    whisper_model: str = "small"
     device: str = "auto"
     compute_type: str = "auto"
     tts_engine: str = "edge"
@@ -37,7 +38,7 @@ class DubbingOptions:
     workers: int = 4
     whisper_batch_size: int = 16
     batch_size: int = 16
-    chunk_duration: int = 600
+    chunk_duration: int = 300
     keep_temp: bool = False
     json_events: bool = False
 
@@ -88,18 +89,21 @@ def run_dubbing_pipeline(
             target_lang_input = on_target_lang_prompt()
         lang_config: LanguageConfig = resolve_language(target_lang_input)
 
-        # [3/7] Transcribing speech + Speaker Detection
+        # [3/7] Transcribing speech (in 5-min disk-checkpointed chunks) + Speaker Detection
         t0 = time.perf_counter()
-        emit("transcribe", 34, f"[3/7] Transcribing speech (model={options.whisper_model}, source={options.source_lang})...")
+        whisper_task = "translate" if (lang_config.code == "en" and options.use_whisper_translate) else "transcribe"
+        ckpt_dir = options.output_dir.resolve() / ".checkpoints" / _sanitize_filename(title)
+        emit("transcribe", 34, f"[3/7] Transcribing in {options.chunk_duration}s chunks (model={options.whisper_model}, task={whisper_task})...")
         detected_lang, segments = transcribe_audio(
             wav_path,
             model_name=options.whisper_model,
             source_language=options.source_lang,
-            task="transcribe",
+            task=whisper_task,
             batch_size=options.whisper_batch_size,
             device=options.device,
             compute_type=options.compute_type,
             chunk_duration_sec=options.chunk_duration,
+            checkpoint_dir=ckpt_dir,
             progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
 
@@ -126,16 +130,29 @@ def run_dubbing_pipeline(
 
         # [4/7] Translating into target language
         t0 = time.perf_counter()
-        emit("translate", 55, f"[4/7] Translating {len(segments)} segments into {lang_config.name} ({lang_config.code})...")
-        translated_segments = translate_segments(
-            segments=segments,
-            source_lang=detected_lang,
-            target_lang=lang_config.code,
-            max_workers=options.workers,
-            batch_size=options.batch_size,
-            progress_cb=lambda msg: emit("translate", 62, msg),
-        )
-        emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
+        if whisper_task == "translate":
+            emit("translate", 65, f"[4/7] Used faster-whisper direct translation into English ({len(segments)} segments).")
+            translated_segments = [
+                TranslatedSegment(
+                    index=s.index,
+                    start=s.start,
+                    end=s.end,
+                    original_text=s.text,
+                    translated_text=s.text,
+                )
+                for s in segments
+            ]
+        else:
+            emit("translate", 55, f"[4/7] Translating {len(segments)} segments into {lang_config.name} ({lang_config.code})...")
+            translated_segments = translate_segments(
+                segments=segments,
+                source_lang=detected_lang,
+                target_lang=lang_config.code,
+                max_workers=options.workers,
+                batch_size=options.batch_size,
+                progress_cb=lambda msg: emit("translate", 62, msg),
+            )
+            emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
 
         # [5/7] Generating speaker-matched English voice with pronunciation correction
         t0 = time.perf_counter()
@@ -168,14 +185,28 @@ def run_dubbing_pipeline(
         t0 = time.perf_counter()
         emit("mix", 88, "[6/7] Synchronizing audio segments & checking for silent gaps...")
         aligned_audio_path = work_dir / "dubbed_track.mp3"
-        build_aligned_audio_track(
+        _, resolved_timeline = build_aligned_audio_track(
             segments=synthesized,
             total_duration_sec=duration,
             work_dir=work_dir,
             output_audio_path=aligned_audio_path,
             max_workers=max(4, options.workers),
+            return_timeline=True,
         )
-        emit("mix", 92, f"[6/7] Audio synchronized in {time.perf_counter() - t0:.1f}s")
+        validation_report = validate_pipeline_segments(
+            transcribed=segments,
+            translated=translated_segments,
+            synthesized=synthesized,
+            timeline=resolved_timeline,
+            target_lang=lang_config.code,
+        )
+        emit(
+            "mix",
+            92,
+            f"[6/7] Audio synchronized in {time.perf_counter() - t0:.1f}s "
+            f"(valid={validation_report['valid_segments']}/{validation_report['total_segments']}, "
+            f"timing_review={validation_report['flagged_for_timing_review']})",
+        )
 
         # [7/7] Exporting & validating final video
         t0 = time.perf_counter()
@@ -191,6 +222,9 @@ def run_dubbing_pipeline(
             preserve_bg_music=options.preserve_bg_music,
             progress_cb=lambda msg: emit("mix", 98, msg),
         )
+
+        report_path = output_path.with_name(f"{output_path.stem}_validation_report.json")
+        report_path.write_text(json.dumps(validation_report, ensure_ascii=False, indent=2), encoding="utf-8")
 
         total_elapsed = time.perf_counter() - pipeline_t0
         emit(

@@ -1,10 +1,31 @@
-"""Intelligent timestamp synchronization & non-overlapping timeline management."""
+"""Intelligent timestamp synchronization, natural shortening & conflict resolution."""
 
 from dataclasses import dataclass
 from pathlib import Path
 import re
 import subprocess
 from typing import List
+
+_CONTRACTION_MAP = [
+    (r"\b[Ii]t is\b", "it's"),
+    (r"\b[Tt]hat is\b", "that's"),
+    (r"\b[Ww]e are\b", "we're"),
+    (r"\b[Tt]hey are\b", "they're"),
+    (r"\b[Yy]ou are\b", "you're"),
+    (r"\b[Ii] am\b", "I'm"),
+    (r"\b[Cc]annot\b", "can't"),
+    (r"\b[Dd]o not\b", "don't"),
+    (r"\b[Dd]oes not\b", "doesn't"),
+    (r"\b[Ww]ill not\b", "won't"),
+]
+
+_FILLER_PHRASES = [
+    r"\bactually,?\s*",
+    r"\bbasically,?\s*",
+    r"\bin fact,?\s*",
+    r"\byou know,?\s*",
+    r"\bto be honest,?\s*",
+]
 
 
 @dataclass
@@ -19,26 +40,30 @@ class TimelineSegment:
     placed_start: float = 0.0
     placed_end: float = 0.0
     speed_applied: float = 1.0
+    needs_timing_review: bool = False
+
+
+def shorten_english_naturally(text: str) -> str:
+    """
+    Naturally tighten English phrasing (contractions + filler removal) before
+    resorting to speed adjustments, preserving core meaning.
+    """
+    out = (text or "").strip()
+    for pat in _FILLER_PHRASES:
+        out = re.sub(pat, "", out, flags=re.IGNORECASE)
+    for pat, repl in _CONTRACTION_MAP:
+        out = re.sub(pat, repl, out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out if out else text
 
 
 def adjust_audio_speed(input_file: Path, output_file: Path, speed: float) -> Path:
     """
-    Adjust audio playback speed using FFmpeg's atempo filter.
-    Chains filters cleanly if speed > 2.0 or < 0.5 while clamping safely.
+    Adjust audio playback speed gently using FFmpeg's atempo filter ([0.90, 1.25]).
     """
-    ratio = max(0.85, min(1.35, float(speed)))
+    ratio = max(0.90, min(1.25, float(speed)))
     if abs(ratio - 1.0) <= 0.03:
         return input_file
-
-    filters: List[str] = []
-    remaining = ratio
-    while remaining > 2.0:
-        filters.append("atempo=2.0")
-        remaining /= 2.0
-    while remaining < 0.5:
-        filters.append("atempo=0.5")
-        remaining /= 0.5
-    filters.append(f"atempo={remaining:.4f}")
 
     subprocess.run(
         [
@@ -47,7 +72,7 @@ def adjust_audio_speed(input_file: Path, output_file: Path, speed: float) -> Pat
             "-i",
             str(input_file),
             "-filter:a",
-            ",".join(filters),
+            f"atempo={ratio:.4f}",
             "-vn",
             str(output_file),
         ],
@@ -59,10 +84,7 @@ def adjust_audio_speed(input_file: Path, output_file: Path, speed: float) -> Pat
 
 
 def split_long_sentence(text: str, max_chars: int = 120) -> List[str]:
-    """
-    Split an overly long translated sentence into natural clause-level chunks
-    along punctuation or conjunction boundaries instead of extreme speedups.
-    """
+    """Split an overly long translated sentence along natural clause boundaries."""
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if len(cleaned) <= max_chars:
         return [cleaned] if cleaned else []
@@ -87,11 +109,12 @@ def split_long_sentence(text: str, max_chars: int = 120) -> List[str]:
 def resolve_timeline_conflicts(
     segments: List[TimelineSegment],
     total_duration_sec: float,
-    max_natural_speed: float = 1.35,
+    max_natural_speed: float = 1.25,
 ) -> List[TimelineSegment]:
     """
-    Compute non-overlapping placed_start, placed_end, and speed_applied for every
-    segment so no segment ever overlaps the previous one or disappears.
+    Compute non-overlapping placed_start, placed_end, and speed_applied (max 1.25x).
+    Flags segments with `needs_timing_review=True` if even at max natural speed they
+    exceed the available gap before the next segment.
     """
     if not segments:
         return []
@@ -101,11 +124,14 @@ def resolve_timeline_conflicts(
 
     for idx, seg in enumerate(segments):
         placed_start = max(0.0, seg.start, prev_end)
-        next_orig_start = segments[idx + 1].start if idx + 1 < len(segments) else max(total_duration_sec, placed_start + seg.original_duration)
-
-        # Available window borrows trailing silence up to next segment's start
+        next_orig_start = (
+            segments[idx + 1].start
+            if idx + 1 < len(segments)
+            else max(total_duration_sec, placed_start + seg.original_duration)
+        )
         available_dur = max(0.35, next_orig_start - placed_start)
 
+        needs_review = False
         if seg.original_duration <= available_dur:
             speed = 1.0
             placed_end = placed_start + seg.original_duration
@@ -113,8 +139,9 @@ def resolve_timeline_conflicts(
             needed_speed = seg.original_duration / available_dur
             speed = min(max_natural_speed, max(1.0, needed_speed))
             adjusted_dur = seg.original_duration / speed
-            # Allow slight spillover only if needed to avoid clipping speech
-            placed_end = placed_start + min(available_dur if speed >= needed_speed else adjusted_dur, adjusted_dur)
+            if adjusted_dur > available_dur + 0.15:
+                needs_review = True
+            placed_end = placed_start + min(available_dur, adjusted_dur)
 
         prev_end = placed_end
         resolved.append(
@@ -129,6 +156,7 @@ def resolve_timeline_conflicts(
                 placed_start=placed_start,
                 placed_end=placed_end,
                 speed_applied=speed,
+                needs_timing_review=needs_review,
             )
         )
 

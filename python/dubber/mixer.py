@@ -65,7 +65,8 @@ def build_aligned_audio_track(
     work_dir: Path,
     output_audio_path: Path,
     max_workers: int = 4,
-) -> Path:
+    return_timeline: bool = False,
+):
     """
     Resolve timeline conflicts, gently time-stretch segments where needed, and
     stream into a disk-backed NumPy memmap timeline (safe for 2-hour videos).
@@ -88,7 +89,7 @@ def build_aligned_audio_track(
     resolved_timeline = resolve_timeline_conflicts(
         timeline_input,
         total_duration_sec=total_duration_sec,
-        max_natural_speed=1.35,
+        max_natural_speed=1.25,
     )
 
     def _stretch_one(entry: TimelineSegment) -> Tuple[TimelineSegment, Path]:
@@ -173,6 +174,8 @@ def build_aligned_audio_track(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    if return_timeline:
+        return output_audio_path, resolved_timeline
     return output_audio_path
 
 

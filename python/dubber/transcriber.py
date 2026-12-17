@@ -1,7 +1,9 @@
 """Chunked, VAD-filtered speech transcription powered by faster-whisper."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
+import gc
+import json
 import math
 import os
 from pathlib import Path
@@ -286,19 +288,20 @@ def detect_audio_language(
 
 def transcribe_audio(
     audio_path: Path,
-    model_name: str = "medium",
+    model_name: str = "small",
     source_language: Optional[str] = "hi",
     task: str = "transcribe",
     batch_size: int = 16,
     device: str = "auto",
     compute_type: str = "auto",
-    chunk_duration_sec: int = 600,
+    chunk_duration_sec: int = 300,
+    checkpoint_dir: Optional[Path] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, List[TranscriptSegment]]:
     """
-    Transcribe Hindi/multilingual speech into original-language text segments with
-    accurate timestamps, VAD filtering, anti-hallucination thresholds, and chunking
-    for long (30-min / 2-hour) videos.
+    Transcribe (or directly translate with task='translate') in 5-minute chunks
+    with disk checkpointing so global timestamps never reset and interrupted runs resume.
+    Automatically falls back from GPU to CPU int8 on CUDA errors/OOM.
     """
     cpu_threads = max(1, (os.cpu_count() or 4))
     resolved_device, resolved_compute, _ = _resolve_device_and_compute(
@@ -310,9 +313,12 @@ def transcribe_audio(
 
     lang_arg = None if (not source_language or source_language.lower() == "auto") else source_language.lower()
 
+    if checkpoint_dir is not None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
     if progress_cb:
         progress_cb(
-            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute})..."
+            f"Loading faster-whisper ({model_name} on {resolved_device.upper()} / {resolved_compute}, task={task})..."
         )
 
     def _load_model(dev: str, comp: str) -> WhisperModel:
@@ -323,13 +329,15 @@ def transcribe_audio(
             cpu_threads=cpu_threads,
         )
 
+    model: Optional[WhisperModel] = None
     try:
         model = _load_model(resolved_device, resolved_compute)
     except Exception as exc:
         if resolved_device == "cuda":
             if progress_cb:
-                progress_cb(f"CUDA unavailable ({exc}); falling back to CPU int8")
+                progress_cb(f"CUDA unavailable/OOM ({exc}); falling back to CPU int8")
             model = _load_model("cpu", "int8")
+            resolved_device = "cpu"
         else:
             raise
 
@@ -339,7 +347,6 @@ def transcribe_audio(
         chunk_duration_sec=chunk_duration_sec,
     )
 
-    # Detect language once across the first chunk/track if 'auto' was requested
     if lang_arg is None:
         _, info = model.transcribe(
             str(chunks[0][1]),
@@ -355,40 +362,78 @@ def transcribe_audio(
     total_chunks = len(chunks)
 
     for c_idx, (offset_sec, chunk_path) in enumerate(chunks, start=1):
-        if progress_cb:
-            progress_cb(f"Transcribing chunk {c_idx}/{total_chunks} (language='{lang_arg}', beam_size=5)...")
-
-        segments_iter, _ = model.transcribe(
-            str(chunk_path),
-            language=lang_arg,
-            task="transcribe",  # Always transcribe into source language first
-            beam_size=5,
-            vad_filter=True,
-            vad_parameters={
-                "min_silence_duration_ms": 500,
-                "speech_pad_ms": 250,
-            },
-            no_speech_threshold=0.6,
-            log_prob_threshold=-1.0,
-            compression_ratio_threshold=2.4,
-            condition_on_previous_text=False,
-        )
-
-        for seg in segments_iter:
-            text = (seg.text or "").strip()
-            if not text:
+        ckpt_file = checkpoint_dir / f"chunk_{c_idx - 1:03d}_{task}.json" if checkpoint_dir else None
+        if ckpt_file and ckpt_file.exists():
+            try:
+                saved = json.loads(ckpt_file.read_text(encoding="utf-8"))
+                for item in saved:
+                    raw_segments.append(TranscriptSegment(**item))
+                if progress_cb:
+                    progress_cb(f"Resumed chunk {c_idx}/{total_chunks} from disk checkpoint ({len(saved)} segments)")
                 continue
-            raw_segments.append(
-                TranscriptSegment(
-                    index=len(raw_segments),
-                    start=float(seg.start) + offset_sec,
-                    end=float(seg.end) + offset_sec,
-                    text=text,
-                    avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
-                    no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
-                    compression_ratio=float(getattr(seg, "compression_ratio", 1.0) or 1.0),
-                )
+            except Exception:
+                pass
+
+        if progress_cb:
+            progress_cb(f"Processing chunk {c_idx}/{total_chunks} (offset={offset_sec:.0f}s, task={task}, beam_size=5)...")
+
+        def _transcribe_one_chunk(active_model: WhisperModel) -> List[TranscriptSegment]:
+            segments_iter, _ = active_model.transcribe(
+                str(chunk_path),
+                language=lang_arg,
+                task=task,
+                beam_size=5,
+                vad_filter=True,
+                vad_parameters={
+                    "min_silence_duration_ms": 500,
+                    "speech_pad_ms": 250,
+                },
+                no_speech_threshold=0.6,
+                log_prob_threshold=-1.0,
+                compression_ratio_threshold=2.4,
+                condition_on_previous_text=False,
             )
+            chunk_segs: List[TranscriptSegment] = []
+            for seg in segments_iter:
+                text = (seg.text or "").strip()
+                if not text:
+                    continue
+                chunk_segs.append(
+                    TranscriptSegment(
+                        index=len(raw_segments) + len(chunk_segs),
+                        start=float(seg.start) + offset_sec,
+                        end=float(seg.end) + offset_sec,
+                        text=text,
+                        avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
+                        no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
+                        compression_ratio=float(getattr(seg, "compression_ratio", 1.0) or 1.0),
+                    )
+                )
+            return chunk_segs
+
+        try:
+            chunk_segs = _transcribe_one_chunk(model)
+        except Exception as exc:
+            if resolved_device == "cuda":
+                if progress_cb:
+                    progress_cb(f"GPU error on chunk {c_idx} ({exc}); switching to CPU int8 fallback")
+                del model
+                gc.collect()
+                model = _load_model("cpu", "int8")
+                resolved_device = "cpu"
+                chunk_segs = _transcribe_one_chunk(model)
+            else:
+                raise
+
+        raw_segments.extend(chunk_segs)
+        if ckpt_file:
+            ckpt_file.write_text(
+                json.dumps([asdict(s) for s in chunk_segs], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+    del model
+    gc.collect()
 
     cleaned = validate_and_clean_segments(raw_segments)
     coalesced = _coalesce_segments(cleaned)

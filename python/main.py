@@ -34,9 +34,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--whisper-model",
         type=str,
-        default="base",
+        default="small",
         choices=["tiny", "base", "small", "medium", "large-v3"],
-        help="faster-whisper model size (default: base)",
+        help="faster-whisper model size (default: small, optimized for 4GB VRAM)",
     )
     parser.add_argument(
         "--device",
@@ -91,8 +91,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--chunk-duration",
         type=int,
-        default=600,
-        help="Audio chunk duration in seconds for long-video transcription (default: 600)",
+        default=300,
+        help="Audio chunk duration in seconds with disk checkpointing (default: 300 = 5 minutes)",
     )
     parser.add_argument(
         "--batch-size",

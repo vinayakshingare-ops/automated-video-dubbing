@@ -9,16 +9,12 @@ import tempfile
 import time
 from typing import Callable, Optional
 
-from .audio_quality_checker import check_synthesized_coverage, detect_unexpected_gaps
 from .config import LanguageConfig, resolve_language
 from .downloader import download_youtube_video
-from .duplicate_detector import DuplicateTracker
 from .mixer import build_aligned_audio_track, merge_audio_with_video
 from .speaker_detection import detect_speakers, parse_speaker_voice_overrides
-from .speech_validation import detect_speech_intervals_silero, validate_transcription_against_vad
 from .synthesizer import synthesize_segments
 from .transcriber import extract_audio_wav, transcribe_audio
-from .translation_validator import validate_translations
 from .translator import translate_segments
 
 
@@ -68,7 +64,6 @@ def run_dubbing_pipeline(
 
     work_dir = Path(tempfile.mkdtemp(prefix="dubbing_job_"))
     pipeline_t0 = time.perf_counter()
-    duplicate_tracker = DuplicateTracker()
 
     try:
         # [1/7] Downloading video
@@ -93,10 +88,9 @@ def run_dubbing_pipeline(
             target_lang_input = on_target_lang_prompt()
         lang_config: LanguageConfig = resolve_language(target_lang_input)
 
-        # [3/7] Transcribing speech + Silero VAD validation + Speaker Detection
+        # [3/7] Transcribing speech + Speaker Detection
         t0 = time.perf_counter()
         emit("transcribe", 34, f"[3/7] Transcribing speech (model={options.whisper_model}, source={options.source_lang})...")
-        vad_intervals = detect_speech_intervals_silero(wav_path)
         detected_lang, segments = transcribe_audio(
             wav_path,
             model_name=options.whisper_model,
@@ -106,10 +100,8 @@ def run_dubbing_pipeline(
             device=options.device,
             compute_type=options.compute_type,
             chunk_duration_sec=options.chunk_duration,
-            duplicate_tracker=duplicate_tracker,
             progress_cb=lambda msg: emit("transcribe", 42, msg),
         )
-        vad_report = validate_transcription_against_vad(vad_intervals, segments)
 
         if not segments:
             raise RuntimeError("No speech segments were detected in the video.")
@@ -143,8 +135,7 @@ def run_dubbing_pipeline(
             batch_size=options.batch_size,
             progress_cb=lambda msg: emit("translate", 62, msg),
         )
-        translation_report = validate_translations(translated_segments, target_lang=lang_config.code)
-        emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s (untranslated={translation_report['untranslated_hindi_count']})")
+        emit("translate", 65, f"[4/7] Translation complete in {time.perf_counter() - t0:.1f}s")
 
         # [5/7] Generating speaker-matched English voice with pronunciation correction
         t0 = time.perf_counter()
@@ -167,12 +158,10 @@ def run_dubbing_pipeline(
             progress_cb=lambda msg: emit("synthesize", 80, msg),
         )
         fallback_count = sum(1 for s in synthesized if s.engine_used.startswith("fallback:"))
-        coverage_report = check_synthesized_coverage(translated_segments, synthesized)
-        gap_report = detect_unexpected_gaps(synthesized, duration)
         emit(
             "synthesize",
             85,
-            f"[5/7] Generated {len(synthesized)}/{len(translated_segments)} clips (fallbacks={fallback_count}, missing={len(coverage_report['missing_indices'])}) in {time.perf_counter() - t0:.1f}s",
+            f"[5/7] Generated {len(synthesized)}/{len(translated_segments)} clips (fallbacks={fallback_count}) in {time.perf_counter() - t0:.1f}s",
         )
 
         # [6/7] Synchronizing audio timeline
@@ -202,34 +191,6 @@ def run_dubbing_pipeline(
             preserve_bg_music=options.preserve_bg_music,
             progress_cb=lambda msg: emit("mix", 98, msg),
         )
-
-        # Save full structured processing & validation report alongside the MP4
-        report_path = output_path.with_name(f"{output_path.stem}_report.json")
-        report_data = {
-            "source_url": options.url,
-            "output_video": str(output_path),
-            "detected_source_language": detected_lang,
-            "target_language": lang_config.code,
-            "duration_sec": duration,
-            "silero_vad_report": vad_report,
-            "duplicate_detection_report": duplicate_tracker.to_report(),
-            "translation_validation_report": translation_report,
-            "audio_coverage_report": coverage_report,
-            "unexpected_silent_gaps": gap_report,
-            "segments": [
-                {
-                    "index": t.index,
-                    "start": round(t.start, 3),
-                    "end": round(t.end, 3),
-                    "speaker": speaker_ids[i] if i < len(speaker_ids) else "speaker_0",
-                    "hindi_text": t.original_text,
-                    "english_text": t.translated_text,
-                    "needs_review": segments[i].needs_review if i < len(segments) else False,
-                }
-                for i, t in enumerate(translated_segments)
-            ],
-        }
-        report_path.write_text(json.dumps(report_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
         total_elapsed = time.perf_counter() - pipeline_t0
         emit(

@@ -13,35 +13,6 @@ _BATCH_DELIMITER = "\n[[[SEG_SPLIT]]]\n"
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _RATE_LOCK = threading.Lock()
 _LAST_REQ_TIME = 0.0
-_OFFLINE_MT_LOCK = threading.Lock()
-_OFFLINE_MT = None
-_ONLINE_COOLDOWN_UNTIL = 0.0
-
-
-def _get_offline_hi_en():
-    """Lazy-load cached local Helsinki-NLP/opus-mt-hi-en model (zero rate limits)."""
-    global _OFFLINE_MT
-    with _OFFLINE_MT_LOCK:
-        if _OFFLINE_MT is None:
-            from transformers import MarianMTModel, MarianTokenizer
-
-            model_id = "Helsinki-NLP/opus-mt-hi-en"
-            try:
-                tok = MarianTokenizer.from_pretrained(model_id, local_files_only=True)
-                mod = MarianMTModel.from_pretrained(model_id, local_files_only=True)
-            except Exception:
-                tok = MarianTokenizer.from_pretrained(model_id)
-                mod = MarianMTModel.from_pretrained(model_id)
-            _OFFLINE_MT = (tok, mod)
-        return _OFFLINE_MT
-
-
-def _translate_offline_hi_en(text: str) -> str:
-    tok, mod = _get_offline_hi_en()
-    with _OFFLINE_MT_LOCK:
-        inputs = tok([text], return_tensors="pt", padding=True, truncation=True, max_length=256)
-        out = mod.generate(**inputs, max_new_tokens=128)
-        return tok.decode(out[0], skip_special_tokens=True).strip()
 
 _MYMEMORY_LANG_MAP = {
     "hi": "hi-IN",
@@ -152,12 +123,6 @@ def _translate_single_strict(
     if "auto" not in src_candidates:
         src_candidates.append("auto")
 
-    global _ONLINE_COOLDOWN_UNTIL
-    if target_lang.lower() == "en" and time.monotonic() < _ONLINE_COOLDOWN_UNTIL:
-        out = _translate_offline_hi_en(text)
-        if _is_valid_translation(out, target_lang):
-            return _clean_for_tts(out)
-
     last_err: Optional[Exception] = None
     for attempt in range(retries):
         src = src_candidates[min(attempt, len(src_candidates) - 1)]
@@ -169,9 +134,6 @@ def _translate_single_strict(
                 return _clean_for_tts(out)
         except Exception as exc:
             last_err = exc
-            if "too many requests" in str(exc).lower():
-                _ONLINE_COOLDOWN_UNTIL = time.monotonic() + 120.0
-                break
             # Fallback to MyMemoryTranslator if Google rate-limits
             if src != "auto":
                 try:
@@ -186,15 +148,6 @@ def _translate_single_strict(
                 except Exception:
                     pass
         time.sleep(1.0 * (2 ** attempt))
-
-    # Final zero-rate-limit offline neural MT fallback for Hindi -> English
-    if target_lang.lower() == "en":
-        try:
-            out = _translate_offline_hi_en(text)
-            if _is_valid_translation(out, target_lang):
-                return _clean_for_tts(out)
-        except Exception as offline_exc:
-            last_err = offline_exc
 
     raise RuntimeError(
         f"Strict translation failed for segment '{text[:60]}' -> '{target_lang}': {last_err or 'returned empty or untranslated Devanagari'}"

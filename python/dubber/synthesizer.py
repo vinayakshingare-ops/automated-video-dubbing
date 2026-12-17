@@ -188,7 +188,7 @@ def synthesize_segments(
     lang_config: LanguageConfig,
     tts_dir: Path,
     engine_name: str = "edge",
-    fallback_engine_name: str = "gtts",
+    fallback_engine_name: Optional[str] = None,
     voice_override: Optional[str] = None,
     speaker_ids: Optional[List[str]] = None,
     speaker_profiles: Optional[Dict[str, SpeakerProfile]] = None,
@@ -200,13 +200,24 @@ def synthesize_segments(
 ) -> List[SynthesizedSegment]:
     """
     Synthesize translated segments in parallel with speaker-specific voices and
-    pronunciation corrections.
+    pronunciation corrections. Falls back from omnivoice->kokoro and kokoro->edge
+    instead of falling straight to robotic gTTS.
     """
     tts_dir.mkdir(parents=True, exist_ok=True)
     deduped_segments = _deduplicate_for_tts(segments)
     chosen_name = "gtts" if prefer_gtts else engine_name
     primary = TTSRegistry.get(chosen_name)
-    fallback = TTSRegistry.get(fallback_engine_name) if fallback_engine_name else None
+
+    if fallback_engine_name:
+        fb_name = fallback_engine_name
+    elif chosen_name == "omnivoice":
+        fb_name = "kokoro"
+    elif chosen_name == "kokoro":
+        fb_name = "edge"
+    else:
+        fb_name = "gtts"
+
+    fallback = TTSRegistry.get(fb_name) if fb_name else None
     default_voice = voice_override or lang_config.default_voice
 
     return asyncio.run(

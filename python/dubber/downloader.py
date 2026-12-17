@@ -9,13 +9,16 @@ import yt_dlp
 def download_youtube_video(
     url: str,
     work_dir: Path,
+    cookies_file: Optional[Path] = None,
+    cookies_from_browser: Optional[str] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, str]:
     """
     Download the best MP4 video+audio stream from YouTube using yt-dlp.
 
-    Automatically enables Node.js EJS challenge solving when Node is on PATH
-    to prevent YouTube HTTP 403 Forbidden errors on n-challenge protected streams.
+    Supports optional `cookies_file` (e.g. exported `cookies.txt`) or
+    `cookies_from_browser` (e.g. 'chrome', 'edge', 'brave', 'firefox') when
+    YouTube requests sign-in verification.
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     output_template = str(work_dir / "source_video.%(ext)s")
@@ -41,6 +44,13 @@ def download_youtube_video(
     if shutil.which("node"):
         ydl_opts["js_runtimes"] = {"node": {}}
         ydl_opts["remote_components"] = ["ejs:github"]
+
+    default_cookies = Path(__file__).resolve().parent.parent / "cookies.txt"
+    active_cookies = cookies_file if (cookies_file and cookies_file.exists()) else (default_cookies if default_cookies.exists() else None)
+    if active_cookies:
+        ydl_opts["cookiefile"] = str(active_cookies)
+    elif cookies_from_browser:
+        ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)

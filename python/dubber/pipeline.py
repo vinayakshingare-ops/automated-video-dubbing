@@ -39,6 +39,8 @@ class DubbingOptions:
     whisper_batch_size: int = 16
     batch_size: int = 16
     chunk_duration: int = 300
+    cookies_file: Optional[Path] = None
+    cookies_from_browser: Optional[str] = None
     keep_temp: bool = False
     json_events: bool = False
 
@@ -75,6 +77,8 @@ def run_dubbing_pipeline(
         meta = download_youtube_video(
             url=options.url,
             work_dir=work_dir,
+            cookies_file=options.cookies_file,
+            cookies_from_browser=options.cookies_from_browser,
             progress_cb=lambda msg: emit("download", 15, msg),
         )
         video_path = Path(meta["video_path"])

@@ -100,6 +100,18 @@ def parse_args() -> argparse.Namespace:
         default=20,
         help="Max segments per translation batch (default: 20)",
     )
+    parser.add_argument(
+        "--cookies",
+        type=str,
+        default=None,
+        help="Path to Netscape-format YouTube cookies.txt (optional)",
+    )
+    parser.add_argument(
+        "--cookies-from-browser",
+        type=str,
+        default=None,
+        help="Browser name to read YouTube cookies from (e.g. chrome, edge, brave, firefox)",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate audio/video files")
     parser.add_argument(
         "--non-interactive",
@@ -159,6 +171,8 @@ def main() -> int:
         workers=args.workers,
         chunk_duration=args.chunk_duration,
         batch_size=args.batch_size,
+        cookies_file=Path(args.cookies) if args.cookies else None,
+        cookies_from_browser=args.cookies_from_browser,
         keep_temp=args.keep_temp,
         json_events=args.json_events,
     )

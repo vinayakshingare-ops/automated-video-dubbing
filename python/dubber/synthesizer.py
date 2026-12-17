@@ -125,9 +125,9 @@ async def _synthesize_all_async(
                 next_start = segments[pos + 1].start if pos + 1 < total else seg.end
                 slot_dur = max(0.5, next_start - seg.start)
                 if (
-                    primary_engine.name == "edge"
-                    and engine_used.startswith("edge")
-                    and duration > slot_dur * 1.25
+                    primary_engine.name in ("edge", "kokoro")
+                    and engine_used.startswith(primary_engine.name)
+                    and duration > slot_dur * 1.22
                     and lang_config.code == "en"
                 ):
                     shortened = shorten_english_naturally(tts_text)
@@ -145,9 +145,9 @@ async def _synthesize_all_async(
                             pass
 
                 if (
-                    primary_engine.name == "edge"
-                    and engine_used.startswith("edge")
-                    and duration > slot_dur * 1.15
+                    primary_engine.name in ("edge", "kokoro")
+                    and engine_used.startswith(primary_engine.name)
+                    and duration > slot_dur * 1.12
                 ):
                     needed_pct = min(20, max(8, int(((duration / slot_dur) - 1.0) * 100)))
                     try:

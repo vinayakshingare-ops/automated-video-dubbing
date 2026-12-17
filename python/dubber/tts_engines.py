@@ -105,6 +105,18 @@ class KokoroTTSEngine(TTSEngine):
     name = "kokoro"
     _lock = threading.Lock()
     _instance = None
+    _voice_cache: Dict[str, object] = {}
+
+    _VOICE_BLENDS = {
+        "en-US-AndrewMultilingualNeural": (("am_michael", 0.65), ("am_fenrir", 0.35)),
+        "en-US-AndrewNeural": (("am_michael", 0.65), ("am_fenrir", 0.35)),
+        "en-IN-PrabhatNeural": (("am_michael", 0.65), ("am_fenrir", 0.35)),
+        "en-US-GuyNeural": (("am_adam", 0.60), ("am_eric", 0.40)),
+        "en-US-ChristopherNeural": (("am_liam", 0.60), ("am_echo", 0.40)),
+        "en-IN-NeerjaNeural": (("af_heart", 0.65), ("af_bella", 0.35)),
+        "en-US-JennyNeural": (("af_heart", 0.65), ("af_bella", 0.35)),
+        "en-US-AriaNeural": (("af_nova", 0.60), ("af_sarah", 0.40)),
+    }
 
     @classmethod
     def _get_kokoro(cls):
@@ -135,27 +147,136 @@ class KokoroTTSEngine(TTSEngine):
             return cls._instance
 
     @classmethod
-    def _synthesize_sync(cls, text: str, voice: str, out_path: Path, rate: str) -> None:
-        import soundfile as sf
+    def _resolve_voice_style(cls, kokoro, voice: str):
+        v = (voice or "am_michael").strip()
+        if v in cls._voice_cache:
+            return cls._voice_cache[v]
 
-        if voice.startswith(("af_", "am_", "bf_", "bm_")):
-            kokoro_voice = voice
-        elif any(f in voice for f in ("Neerja", "Jenny", "Aria")):
-            kokoro_voice = "af_heart"
+        if v.startswith(("af_", "am_", "bf_", "bm_")):
+            style = kokoro.get_voice_style(v)
+        elif v in cls._VOICE_BLENDS:
+            (v1, w1), (v2, w2) = cls._VOICE_BLENDS[v]
+            style = (w1 * kokoro.get_voice_style(v1)) + (w2 * kokoro.get_voice_style(v2))
+        elif any(f in v.lower() for f in ("neerja", "jenny", "aria", "female", "swara")):
+            style = (0.65 * kokoro.get_voice_style("af_heart")) + (0.35 * kokoro.get_voice_style("af_bella"))
         else:
-            kokoro_voice = "am_michael"
+            style = (0.65 * kokoro.get_voice_style("am_michael")) + (0.35 * kokoro.get_voice_style("am_fenrir"))
 
+        cls._voice_cache[v] = style
+        return style
+
+    @staticmethod
+    def _prepare_kokoro_text(text: str) -> str:
+        import re
+
+        cleaned = text.replace("—", ", ").replace("–", ", ").replace("...", ". ")
+        cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", cleaned)
+        cleaned = " ".join(cleaned.split()).strip()
+        if cleaned and cleaned[-1] not in ".!?":
+            cleaned = f"{cleaned}."
+        return cleaned
+
+    @staticmethod
+    def _split_for_kokoro(text: str, max_chars: int = 220) -> List[str]:
+        import re
+
+        if len(text) <= max_chars:
+            return [text]
+        parts = re.split(r"(?<=[.!?])\s+|(?<=[,;:])\s+", text)
+        chunks: List[str] = []
+        current = ""
+        for part in parts:
+            part = part.strip()
+            if not part:
+                continue
+            if len(part) > max_chars:
+                words = part.split()
+                for w in words:
+                    if not current:
+                        current = w
+                    elif len(current) + 1 + len(w) <= max_chars:
+                        current = f"{current} {w}"
+                    else:
+                        chunks.append(current)
+                        current = w
+            elif not current:
+                current = part
+            elif len(current) + 1 + len(part) <= max_chars:
+                current = f"{current} {part}"
+            else:
+                chunks.append(current)
+                current = part
+        if current:
+            chunks.append(current)
+        return chunks or [text]
+
+    @staticmethod
+    def _parse_rate(rate: str) -> float:
         speed = 1.0
-        if rate.startswith("+") and rate.endswith("%"):
+        r = (rate or "+0%").strip()
+        if r.endswith("%"):
             try:
-                speed = 1.0 + (float(rate[1:-1]) / 100.0)
+                speed = 1.0 + (float(r[:-1]) / 100.0)
             except ValueError:
                 speed = 1.0
+        return max(0.85, min(1.25, speed))
+
+    @staticmethod
+    def _postprocess_audio(samples, sr: int):
+        import numpy as np
+
+        arr = np.asarray(samples, dtype=np.float32).flatten()
+        if arr.size == 0:
+            return arr
+
+        # Trim dead leading/trailing silence while keeping 15ms natural margin
+        nz = np.where(np.abs(arr) > 0.004)[0]
+        if nz.size > 0:
+            pad = int(sr * 0.015)
+            start_idx = max(0, int(nz[0]) - pad)
+            end_idx = min(arr.size, int(nz[-1]) + pad + 1)
+            arr = arr[start_idx:end_idx]
+
+        # Gentle 8ms fade-in/out to prevent clicks between stitched segments
+        fade_len = min(int(sr * 0.008), arr.size // 4)
+        if fade_len > 1:
+            ramp = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+            arr = arr.copy()
+            arr[:fade_len] *= ramp
+            arr[-fade_len:] *= ramp[::-1]
+
+        # Peak-normalize to -1.1 dBFS (~0.88) for consistent broadcast loudness
+        peak = float(np.max(np.abs(arr)))
+        if peak > 0.01:
+            arr = arr * (0.88 / peak)
+
+        return arr
+
+    @classmethod
+    def _synthesize_sync(cls, text: str, voice: str, out_path: Path, rate: str) -> None:
+        import numpy as np
+        import soundfile as sf
+
+        speed = cls._parse_rate(rate)
+        prepared = cls._prepare_kokoro_text(text)
+        chunks = cls._split_for_kokoro(prepared)
 
         kokoro = cls._get_kokoro()
+        audio_parts = []
+        sr_out = 24000
         with cls._lock:
-            samples, sr = kokoro.create(text, voice=kokoro_voice, speed=speed, lang="en-us")
-        sf.write(str(out_path), samples, sr)
+            voice_style = cls._resolve_voice_style(kokoro, voice)
+            for idx, chunk in enumerate(chunks):
+                samples, sr_out = kokoro.create(chunk, voice=voice_style, speed=speed, lang="en-us")
+                audio_parts.append(np.asarray(samples, dtype=np.float32))
+                if idx + 1 < len(chunks):
+                    pause_ms = 60 if chunk.endswith((".", "!", "?")) else 25
+                    audio_parts.append(np.zeros(int(sr_out * (pause_ms / 1000.0)), dtype=np.float32))
+
+        merged = np.concatenate(audio_parts, axis=0) if len(audio_parts) > 1 else audio_parts[0]
+        final_wav = cls._postprocess_audio(merged, sr_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_path), final_wav, sr_out)
 
     async def synthesize(
         self,
@@ -167,8 +288,21 @@ class KokoroTTSEngine(TTSEngine):
         pitch: str = "+0Hz",
         retries: int = 3,
     ) -> None:
+        import re
+
         voice = voice_override or "am_michael"
-        await asyncio.to_thread(self._synthesize_sync, text, voice, out_path, rate)
+        last_err: Optional[Exception] = None
+        for attempt in range(retries):
+            try:
+                candidate = text if attempt == 0 else re.sub(r"[^\w\s.,!?;:'\"-]", " ", text)
+                await asyncio.to_thread(self._synthesize_sync, candidate, voice, out_path, rate)
+                if out_path.exists() and out_path.stat().st_size > 0:
+                    return
+            except Exception as exc:
+                last_err = exc
+                await asyncio.sleep(0.3 * (2 ** attempt))
+        if last_err:
+            raise last_err
 
 
 class OmniVoiceTTSEngine(TTSEngine):

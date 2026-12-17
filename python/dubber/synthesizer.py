@@ -94,6 +94,27 @@ async def _synthesize_all_async(
 
             if engine_used and out_path.exists() and out_path.stat().st_size > 0:
                 duration = await asyncio.to_thread(_measure_duration, out_path)
+                # Intelligent natural prosody rate adjustment if clip exceeds slot
+                next_start = segments[pos + 1].start if pos + 1 < total else seg.end
+                slot_dur = max(0.5, next_start - seg.start)
+                if (
+                    primary_engine.name == "edge"
+                    and engine_used.startswith("edge")
+                    and duration > slot_dur * 1.15
+                ):
+                    needed_pct = min(20, max(8, int(((duration / slot_dur) - 1.0) * 100)))
+                    try:
+                        await primary_engine.synthesize(
+                            text=text,
+                            lang_config=lang_config,
+                            out_path=out_path,
+                            voice_override=consistent_voice,
+                            rate=f"+{needed_pct}%",
+                        )
+                        duration = await asyncio.to_thread(_measure_duration, out_path)
+                    except Exception:
+                        pass
+
                 results[pos] = SynthesizedSegment(
                     index=seg.index,
                     start=seg.start,

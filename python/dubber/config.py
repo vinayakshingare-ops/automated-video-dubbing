@@ -13,8 +13,15 @@ class LanguageConfig:
     gtts_lang: str
 
 
+ENGLISH_VOICE_PRESETS = {
+    "neerja": "en-IN-NeerjaNeural",
+    "jenny": "en-US-JennyNeural",
+    "aria": "en-US-AriaNeural",
+    "andrew": "en-US-AndrewNeural",
+}
+
 SUPPORTED_LANGUAGES: Dict[str, LanguageConfig] = {
-    "en": LanguageConfig("en", "English", "en-US-AndrewNeural", "en-US-AriaNeural", "en"),
+    "en": LanguageConfig("en", "English", "en-IN-NeerjaNeural", "en-US-JennyNeural", "en"),
     "es": LanguageConfig("es", "Spanish", "es-ES-AlvaroNeural", "es-ES-ElviraNeural", "es"),
     "fr": LanguageConfig("fr", "French", "fr-FR-HenriNeural", "fr-FR-DeniseNeural", "fr"),
     "de": LanguageConfig("de", "German", "de-DE-ConradNeural", "de-DE-KatjaNeural", "de"),

@@ -58,11 +58,22 @@ def _contains_devanagari(text: str) -> bool:
     return bool(_DEVANAGARI_RE.search(text or ""))
 
 
+def _clean_for_tts(text: str) -> str:
+    """Normalize whitespace and punctuation for natural TTS prosody."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    cleaned = re.sub(r"\s+([.,!?;:])", r"\1", cleaned)
+    return cleaned
+
+
 def _is_valid_translation(translated: str, target_lang: str) -> bool:
     cleaned = (translated or "").strip()
     if not cleaned:
         return False
     if target_lang.lower() != "hi" and _contains_devanagari(cleaned):
+        return False
+    # Reject corrupted/hallucinated repetition (e.g., same word repeated >6 times)
+    words = cleaned.lower().split()
+    if len(words) >= 8 and len(set(words)) <= max(2, len(words) // 4):
         return False
     return True
 
@@ -114,7 +125,7 @@ def _translate_single_strict(
             translator = GoogleTranslator(source=src, target=target_lang)
             out = (translator.translate(text) or "").strip()
             if _is_valid_translation(out, target_lang):
-                return out
+                return _clean_for_tts(out)
         except Exception as exc:
             last_err = exc
             # Fallback to MyMemoryTranslator if Google rate-limits
@@ -162,7 +173,7 @@ def _translate_batch(
                             start=seg.start,
                             end=seg.end,
                             original_text=seg.text,
-                            translated_text=parts[i],
+                            translated_text=_clean_for_tts(parts[i]),
                         )
                         for i, seg in enumerate(batch)
                     ]

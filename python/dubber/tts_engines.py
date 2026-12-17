@@ -22,6 +22,7 @@ class TTSEngine(ABC):
         lang_config: LanguageConfig,
         out_path: Path,
         voice_override: Optional[str] = None,
+        rate: str = "+0%",
         retries: int = 3,
     ) -> None:
         """Synthesize `text` to an audio file at `out_path`."""
@@ -38,13 +39,14 @@ class EdgeTTSEngine(TTSEngine):
         lang_config: LanguageConfig,
         out_path: Path,
         voice_override: Optional[str] = None,
+        rate: str = "+0%",
         retries: int = 3,
     ) -> None:
         voice = voice_override or lang_config.default_voice
         last_err: Optional[Exception] = None
         for attempt in range(retries):
             try:
-                communicate = edge_tts.Communicate(text=text, voice=voice)
+                communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
                 await communicate.save(str(out_path))
                 if out_path.exists() and out_path.stat().st_size > 0:
                     return
@@ -81,6 +83,7 @@ class GTTSEngine(TTSEngine):
         lang_config: LanguageConfig,
         out_path: Path,
         voice_override: Optional[str] = None,
+        rate: str = "+0%",
         retries: int = 3,
     ) -> None:
         await asyncio.to_thread(
@@ -89,7 +92,7 @@ class GTTSEngine(TTSEngine):
 
 
 class TTSRegistry:
-    """Registry allowing new TTS engines (e.g., XTTS, Kokoro, ElevenLabs) to be plugged in."""
+    """Registry allowing new TTS engines to be plugged in."""
 
     _engines: Dict[str, Type[TTSEngine]] = {
         EdgeTTSEngine.name: EdgeTTSEngine,

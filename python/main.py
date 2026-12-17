@@ -75,8 +75,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--chunk-duration",
         type=int,
-        default=120,
-        help="Audio chunk duration in seconds for parallel transcription (default: 120)",
+        default=600,
+        help="Audio chunk duration in seconds for long-video transcription (default: 600)",
     )
     parser.add_argument(
         "--batch-size",
@@ -138,6 +138,7 @@ def main() -> int:
         prefer_gtts=args.gtts,
         use_whisper_translate=args.whisper_translate,
         workers=args.workers,
+        chunk_duration=args.chunk_duration,
         batch_size=args.batch_size,
         keep_temp=args.keep_temp,
         json_events=args.json_events,

@@ -122,6 +122,28 @@ class KokoroTTSEngine(TTSEngine):
     def _get_kokoro(cls):
         with cls._lock:
             if cls._instance is None:
+                import sys
+                import onnxruntime as ort  # type: ignore
+
+                site_nvidia = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
+                if site_nvidia.exists():
+                    bin_dirs = [str(p) for p in site_nvidia.glob("*/bin") if p.is_dir()]
+                    if bin_dirs:
+                        os.environ["PATH"] = os.pathsep.join(bin_dirs) + os.pathsep + os.environ.get("PATH", "")
+                        if hasattr(os, "add_dll_directory"):
+                            for b in bin_dirs:
+                                try:
+                                    os.add_dll_directory(b)
+                                except OSError:
+                                    pass
+                if hasattr(ort, "preload_dlls"):
+                    try:
+                        ort.preload_dlls()
+                    except Exception:
+                        pass
+                if "CUDAExecutionProvider" in ort.get_available_providers() and not os.environ.get("ONNX_PROVIDER"):
+                    os.environ["ONNX_PROVIDER"] = "CUDAExecutionProvider"
+
                 from kokoro_onnx import Kokoro  # type: ignore
 
                 cache_dir = Path.home() / ".cache" / "kokoro-onnx"

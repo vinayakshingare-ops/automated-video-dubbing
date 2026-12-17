@@ -53,6 +53,28 @@ class TranscriptSegment:
 
 def extract_audio_wav(video_path: Path, output_wav: Path) -> Path:
     """Extract 16kHz mono WAV audio with EBU R128 loudness normalization for Whisper."""
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if not probe.stdout.strip():
+        raise RuntimeError(
+            f"Input video '{video_path.name}' contains no audio stream (video-only DASH file). "
+            "Please provide a video that includes an audio track."
+        )
+
     cmd = [
         "ffmpeg",
         "-y",
@@ -69,7 +91,28 @@ def extract_audio_wav(video_path: Path, output_wav: Path) -> Path:
         "1",
         str(output_wav),
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        # Fallback without loudnorm on unusual audio codecs
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                str(output_wav),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return output_wav
 
 
